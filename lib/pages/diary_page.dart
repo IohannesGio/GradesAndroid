@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../database_helper.dart';
 import '../providers/education_mode_provider.dart';
+import '../repository/grades_repository.dart';
 import 'package:intl/intl.dart';
 import 'package:table_calendar/table_calendar.dart';
 import 'package:intl/date_symbol_data_local.dart';
@@ -14,7 +15,6 @@ class DiaryPage extends StatefulWidget {
 }
 
 class _DiaryPageState extends State<DiaryPage> {
-  final DatabaseHelper _dbHelper = DatabaseHelper();
   List<Lesson> _lessons = [];
   int _selectedDayOfWeek = DateTime.now().weekday;
   List<String> _subjectNames = [];
@@ -39,10 +39,11 @@ class _DiaryPageState extends State<DiaryPage> {
 
   Future<void> _loadSubjectNames() async {
     try {
-      final subjects = await _dbHelper.listSubjects();
+      final repo = context.read<GradesRepository>();
+      await repo.loadSubjects();
       if (mounted) {
         setState(() {
-          _subjectNames = subjects.map((s) => s.$1).toList();
+          _subjectNames = List<String>.from(repo.subjectNames);
           if (!_subjectNames.contains('Seleziona Materia')) {
             _subjectNames.insert(0, 'Seleziona Materia');
           }
@@ -58,7 +59,8 @@ class _DiaryPageState extends State<DiaryPage> {
       _lessons = [];
     });
     try {
-      final lessons = await _dbHelper.getLessonsForDay(_selectedDayOfWeek);
+      final lessons =
+          await context.read<GradesRepository>().getLessonsForDay(_selectedDayOfWeek);
       if (mounted) {
         setState(() {
           _lessons = lessons;
@@ -71,7 +73,9 @@ class _DiaryPageState extends State<DiaryPage> {
 
   Future<void> _loadCalendarEvents() async {
     try {
-      final allEvents = await _dbHelper.getAllCalendarEvents();
+      final repo = context.read<GradesRepository>();
+      await repo.loadEvents();
+      final allEvents = repo.events;
       _events = {};
       for (var event in allEvents) {
         final DateTime kDay = DateTime.utc(event.date.year, event.date.month, event.date.day);
@@ -85,7 +89,7 @@ class _DiaryPageState extends State<DiaryPage> {
 
   Future<void> _loadGrades() async {
     try {
-      final allGrades = await _dbHelper.getGradesForCalendar(
+      final allGrades = await context.read<GradesRepository>().getGradesForCalendar(
           startDate: DateTime(2020), endDate: DateTime(2030));
 
       _grades = {};
@@ -205,7 +209,7 @@ class _DiaryPageState extends State<DiaryPage> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     DropdownButtonFormField<String>(
-                      value: selectedSubject,
+                      initialValue: selectedSubject,
                       decoration: InputDecoration(labelText: isUni ? 'Insegnamento' : 'Materia'),
                       items: _subjectNames.map((String subject) {
                         return DropdownMenuItem<String>(
@@ -295,10 +299,11 @@ class _DiaryPageState extends State<DiaryPage> {
                       room: roomController.text.isNotEmpty ? roomController.text : null,
                       teacher: teacherController.text.isNotEmpty ? teacherController.text : null,
                     );
+                    final repo = context.read<GradesRepository>();
                     if (existingLesson == null) {
-                      await _dbHelper.addLesson(newLesson);
+                      await repo.addLesson(newLesson);
                     } else {
-                      await _dbHelper.updateLesson(newLesson);
+                      await repo.updateLesson(newLesson);
                     }
                     if (context.mounted) Navigator.pop(context);
                     _loadLessons();
@@ -316,7 +321,7 @@ class _DiaryPageState extends State<DiaryPage> {
   }
 
   void _deleteLesson(int id) async {
-    await _dbHelper.deleteLesson(id);
+    await context.read<GradesRepository>().deleteLesson(id);
     _loadLessons();
   }
 
@@ -371,7 +376,7 @@ class _DiaryPageState extends State<DiaryPage> {
                       },
                     ),
                     DropdownButtonFormField<String>(
-                      value: selectedType,
+                      initialValue: selectedType,
                       decoration: const InputDecoration(labelText: 'Tipo Evento'),
                       items: (isUni
                               ? ['appello', 'esame', 'consegna', 'altro']
@@ -382,7 +387,7 @@ class _DiaryPageState extends State<DiaryPage> {
                       onChanged: (v) => setState(() => selectedType = v),
                     ),
                     DropdownButtonFormField<String>(
-                      value: selectedSubject,
+                      initialValue: selectedSubject,
                       decoration: InputDecoration(
                           labelText: isUni ? 'Insegnamento (Opzionale)' : 'Materia (Opzionale)'),
                       items: [
@@ -391,7 +396,6 @@ class _DiaryPageState extends State<DiaryPage> {
                         ..._subjectNames
                             .where((s) => s != 'Seleziona Materia')
                             .map((s) => DropdownMenuItem(value: s, child: Text(s)))
-                            .toList()
                       ],
                       onChanged: (v) => setState(() => selectedSubject = v),
                     ),
@@ -416,10 +420,11 @@ class _DiaryPageState extends State<DiaryPage> {
                         date: eventDate,
                         type: selectedType!,
                         subject: selectedSubject);
+                    final repo = context.read<GradesRepository>();
                     if (existingEvent == null) {
-                      await _dbHelper.addCalendarEvent(newEvent);
+                      await repo.addCalendarEvent(newEvent);
                     } else {
-                      await _dbHelper.updateCalendarEvent(newEvent);
+                      await repo.updateCalendarEvent(newEvent);
                     }
                     if (context.mounted) Navigator.pop(context);
                     _loadCalendarEvents();

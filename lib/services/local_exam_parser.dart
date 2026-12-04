@@ -1,11 +1,13 @@
 class ParsedExamItem {
   String title;
   int cfu;
+  bool hasExplicitCfu;
   bool isSelected;
 
   ParsedExamItem({
     required this.title,
     this.cfu = 6,
+    this.hasExplicitCfu = false,
     this.isSelected = true,
   });
 }
@@ -27,20 +29,20 @@ class LocalExamParser {
 
     for (int i = 0; i < rawLines.length; i++) {
       final line = rawLines[i];
-      if (_isHeaderOrFooter(line)) continue;
+      if (_isHeaderOrFooter(line) || _isSsdOnlyLine(line) || _isCfuOnlyLine(line)) {
+        continue;
+      }
 
       // 1. Parsing riga singola (tabulare o con CFU sulla stessa riga)
       ParsedExamItem? item = _parseTabularLine(line);
       item ??= _parseStandardLine(line);
 
-      // 2. Se l'esame è valido ma il CFU non è stato trovato o è di default, fai lookahead sulle righe adiacenti
-      if (item != null) {
-        final cfuOnLine = _extractCfu(line);
-        if (cfuOnLine == null) {
-          int? lookaheadCfu = _findCfuInSubsequentLines(rawLines, i);
-          if (lookaheadCfu != null) {
-            item.cfu = lookaheadCfu;
-          }
+      // 2. Se l'esame è valido ma il CFU non è stato trovato, fai lookahead sulle righe adiacenti
+      if (item != null && !item.hasExplicitCfu) {
+        final lookaheadCfu = _findCfuInSubsequentLines(rawLines, i);
+        if (lookaheadCfu != null) {
+          item.cfu = lookaheadCfu;
+          item.hasExplicitCfu = true;
         }
       }
 
@@ -63,7 +65,7 @@ class LocalExamParser {
 
       if (nextLine.contains('|') || _isHeaderOrFooter(nextLine)) break;
 
-      final cfu = _extractCfu(nextLine);
+      final cfu = _extractCfu(nextLine, allowStandaloneNumber: true);
       if (cfu != null) return cfu;
     }
     return null;
@@ -84,15 +86,19 @@ class LocalExamParser {
         final lastCol = parts.last;
         final cfuMatch = RegExp(r'^(\d{1,2})(?:\.00?)?$').firstMatch(lastCol);
         if (cfuMatch != null) {
-          cfu = int.tryParse(cfuMatch.group(1)!);
+          final parsed = int.tryParse(cfuMatch.group(1)!);
+          if (parsed != null && parsed > 0 && parsed <= 60) {
+            cfu = parsed;
+          }
         }
       }
 
-      cfu ??= _extractCfu(line) ?? 6;
+      cfu ??= _extractCfu(line);
 
       return ParsedExamItem(
         title: _formatTitle(title),
-        cfu: cfu,
+        cfu: cfu ?? 6,
+        hasExplicitCfu: cfu != null,
         isSelected: true,
       );
     }
@@ -101,13 +107,14 @@ class LocalExamParser {
 
   /// Parser per righe di testo standard o elenchi
   static ParsedExamItem? _parseStandardLine(String line) {
-    int cfu = _extractCfu(line) ?? 6;
+    final extractedCfu = _extractCfu(line);
     String? title = _extractTitle(line);
 
     if (title != null && title.length >= 3) {
       return ParsedExamItem(
         title: _formatTitle(title),
-        cfu: cfu,
+        cfu: extractedCfu ?? 6,
+        hasExplicitCfu: extractedCfu != null,
         isSelected: true,
       );
     }
@@ -130,6 +137,21 @@ class LocalExamParser {
       }
     }
     return false;
+  }
+
+  static bool _isSsdOnlyLine(String text) {
+    return RegExp(
+      r'^[A-Z]{2,5}(?:-[A-Z]{1,4})?\/\d{2}$',
+      caseSensitive: false,
+    ).hasMatch(text.trim());
+  }
+
+  static bool _isCfuOnlyLine(String text) {
+    final trimmed = text.trim();
+    return RegExp(
+      r'^\d{1,2}(?:\.00?)?(?:\s*(?:cfu|c\.f\.u\.|crediti|credito|ects))?$',
+      caseSensitive: false,
+    ).hasMatch(trimmed);
   }
 
   static String _cleanTitleFromCodeAndBracket(String text) {
@@ -155,7 +177,7 @@ class LocalExamParser {
     return cleaned;
   }
 
-  static int? _extractCfu(String text) {
+  static int? _extractCfu(String text, {bool allowStandaloneNumber = false}) {
     // 1. Pattern: Standalone CFU alla fine della riga tabulata (es. "\t6", "\t12", "\t6.00")
     final RegExp tabEndPattern = RegExp(r'\t\s*(\d{1,2})(?:\.00?)?\s*$');
     final tabMatch = tabEndPattern.firstMatch(text);
@@ -188,23 +210,42 @@ class LocalExamParser {
       if (val != null && val > 0 && val <= 30) return val;
     }
 
-    // 5. Se la riga termina con indicazione anno/semestre/CFU (es. "... 1º 1º 6", "... 8.00")
-    final RegExp trailingNumPattern = RegExp(r'\b(\d{1,2})(?:\.00?)?\s*$');
-    final trailingMatch = trailingNumPattern.firstMatch(text);
-    if (trailingMatch != null) {
-      final val = int.tryParse(trailingMatch.group(1)!);
+    // 5. Indicazione esplicita anno/semestre seguita da CFU (es. "... 1º 1º 6") oppure numero decimale ".00" (es. "... 9.00")
+    final RegExp yearSemCfuPattern = RegExp(r'\d[º°]\s+(\d{1,2})(?:\.00?)?\s*$');
+    final yearSemMatch = yearSemCfuPattern.firstMatch(text);
+    if (yearSemMatch != null) {
+      final val = int.tryParse(yearSemMatch.group(1)!);
       if (val != null && val > 0 && val <= 30) return val;
+    }
+
+    final RegExp decimalCfuPattern = RegExp(r'\b(\d{1,2})\.00?\s*$');
+    final decimalMatch = decimalCfuPattern.firstMatch(text);
+    if (decimalMatch != null) {
+      final val = int.tryParse(decimalMatch.group(1)!);
+      if (val != null && val > 0 && val <= 30) return val;
+    }
+
+    // 6. Numero isolato su riga dedicata (solo durante il lookahead multilinea)
+    if (allowStandaloneNumber) {
+      final RegExp standalonePattern = RegExp(r'^\s*(\d{1,2})(?:\.00?)?\s*$');
+      final standaloneMatch = standalonePattern.firstMatch(text);
+      if (standaloneMatch != null) {
+        final val = int.tryParse(standaloneMatch.group(1)!);
+        if (val != null && val > 0 && val <= 30) return val;
+      }
     }
 
     return null;
   }
 
   static String? _extractTitle(String text) {
-    String cleaned = _cleanTitleFromCodeAndBracket(text);
+    // Rimuovi prima le espressioni CFU/ECTS così un numero seguito da "CFU" non viene scambiato per un codice corso
+    String cleaned = text
+        .replaceAll(RegExp(r'\d{1,2}(?:\.00?)?\s*(?:cfu|c\.f\.u\.|crediti|credito|ects)', caseSensitive: false), '')
+        .replaceAll(RegExp(r'(?:cfu|crediti|ects)\s*[:=\-\s]\s*\d{1,2}(?:\.00?)?', caseSensitive: false), '');
+    cleaned = _cleanTitleFromCodeAndBracket(cleaned);
 
-    // Rimuovi espressioni dei CFU dal titolo
-    cleaned = cleaned.replaceAll(RegExp(r'\d{1,2}(?:\.00?)?\s*(?:cfu|c\.f\.u\.|crediti|credito|ects)', caseSensitive: false), '');
-    cleaned = cleaned.replaceAll(RegExp(r'(?:cfu|crediti|ects)\s*[:=\-\s]\s*\d{1,2}(?:\.00?)?', caseSensitive: false), '');
+    // Rimuovi espressioni dei CFU residue dal titolo
     cleaned = cleaned.replaceAll(RegExp(r'[\(\[\{]\s*\d{1,2}(?:\.00?)?\s*[\)\]\}]'), '');
 
     // Rimuovi note tra parentesi irrilevanti
@@ -221,8 +262,9 @@ class LocalExamParser {
     // Rimuovi parentesi rimaste vuote "()" o "[]"
     cleaned = cleaned.replaceAll(RegExp(r'[\(\[\{]\s*[\)\]\}]'), '');
 
-    // Rimuovi sequenze di numeri isolati alla fine della riga (che erano anno/semestre/cfu)
-    cleaned = cleaned.replaceAll(RegExp(r'(?:\s+\d{1,2}(?:\.00?)?)+\s*$'), '');
+    // Rimuovi sequenze di anno/semestre + CFU o decimali ".00" alla fine della riga, senza tagliare numeri parte del titolo (es. "Analisi 1")
+    cleaned = cleaned.replaceAll(RegExp(r'\s+\d{1,2}\.00?\s*$'), '');
+    cleaned = cleaned.replaceAll(RegExp(r'(?:\b\d[º°]\s*)+\d{1,2}\s*$'), '');
 
     // Pulizia punteggiatura residua ai bordi
     cleaned = cleaned.replaceAll(RegExp(r'^[\s\:\-\–\—\,\.\;\*\|]+|[\s\:\-\–\—\,\.\;\*\|]+$'), '').trim();
@@ -237,11 +279,11 @@ class LocalExamParser {
     final formatted = words.map((w) {
       if (w.isEmpty) return w;
       final lower = w.toLowerCase();
-      if (RegExp(r'^(?:[IVXLCDM]+|IA|DB|OS|AI|IT|ICT)$').hasMatch(w.toUpperCase())) {
-        return w.toUpperCase();
-      }
       if (['e', 'ed', 'di', 'del', 'della', 'degli', 'delle', 'per', 'a', 'in', 'con'].contains(lower)) {
         return lower;
+      }
+      if (RegExp(r'^(?:[IVXLCDM]+|IA|DB|OS|AI|IT|ICT)$').hasMatch(w.toUpperCase())) {
+        return w.toUpperCase();
       }
       return w[0].toUpperCase() + w.substring(1).toLowerCase();
     }).join(' ');

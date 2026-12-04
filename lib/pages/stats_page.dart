@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
-import '../database_helper.dart';
 import '../providers/education_mode_provider.dart';
+import '../repository/grades_repository.dart';
 import '../utils/grade_colors.dart';
 import 'settings_page.dart';
 
@@ -16,8 +16,6 @@ class StatisticsPage extends StatefulWidget {
 }
 
 class _StatisticsPageState extends State<StatisticsPage> {
-  final dbHelper = DatabaseHelper();
-
   // — Scuola
   List<Map<String, dynamic>> _historicalOriginalAverages = [];
   List<Map<String, dynamic>> _historicalRoundedAverages = [];
@@ -75,34 +73,36 @@ class _StatisticsPageState extends State<StatisticsPage> {
 
     try {
       final modeProvider = Provider.of<EducationModeProvider>(context, listen: false);
-      final weightedAvg = await dbHelper.returnWeightedAverage(
+      final repo = context.read<GradesRepository>();
+      final weightedAvg = await repo.returnWeightedAverage(
         lodeNumericValue: modeProvider.getLodeNumericValue(),
       );
-      final arithmeticAvg = await dbHelper.returnArithmeticAverage(
+      final arithmeticAvg = await repo.returnArithmeticAverage(
         lodeNumericValue: modeProvider.getLodeNumericValue(),
       );
-      final acquiredCfu = await dbHelper.returnAcquiredCfu();
-      final degreePred = await dbHelper.returnDegreePrediction(
+      final acquiredCfu = await repo.returnAcquiredCfu();
+      final degreePred = await repo.returnDegreePrediction(
         lodeNumericValue: modeProvider.getLodeNumericValue(),
         lodeDegreeBonus: modeProvider.lodeRule == 'bonus_degree_0_5'
             ? modeProvider.lodeDegreeBonus
             : 0.0,
       );
-      final distribution = await dbHelper.getUniversityGradeDistribution();
-      final averagesByType = await dbHelper.getOverallAveragesByType(
+      final distribution = await repo.getUniversityGradeDistribution();
+      final averagesByType = await repo.getOverallAveragesByType(
         lodeNumericValue: modeProvider.getLodeNumericValue(),
       );
-      final countsByType = await dbHelper.getGradeCountByType(null);
+      final countsByType = await repo.getGradeCountByType(null);
 
       // Calcola andamento media ponderata ed aritmetica nel tempo
       final List<FlSpot> weightedSpots = [];
       final List<FlSpot> arithmeticSpots = [];
-      final fullSubjects = await dbHelper.listSubjectsFull();
+      await repo.loadSubjects();
+      final fullSubjects = repo.subjects;
       final Map<String, int> subjectCfuMap = {
         for (var s in fullSubjects) s.subjectName.toUpperCase(): s.cfu
       };
 
-      final allGrades = await dbHelper.getAllGradesSortedByDate();
+      final allGrades = await repo.getAllGradesSortedByDate();
       final lodeVal = modeProvider.getLodeNumericValue();
       double runningWeightedSum = 0;
       double runningWeight = 0;
@@ -151,9 +151,10 @@ class _StatisticsPageState extends State<StatisticsPage> {
 
   Future<void> _loadSchoolSubjectNames() async {
     try {
-      final subjects = await dbHelper.listSubjects();
+      final repo = context.read<GradesRepository>();
+      await repo.loadSubjects();
       setState(() {
-        _subjectNames = subjects.map((s) => s.$1).toList();
+        _subjectNames = List<String>.from(repo.subjectNames);
         _subjectNames.insert(0, 'Tutte le materie');
         _selectedSubject = _subjectNames.first;
       });
@@ -179,6 +180,7 @@ class _StatisticsPageState extends State<StatisticsPage> {
     });
 
     try {
+      final repo = context.read<GradesRepository>();
       final (
         List<Map<String, dynamic>>,
         List<Map<String, dynamic>>
@@ -190,13 +192,13 @@ class _StatisticsPageState extends State<StatisticsPage> {
 
       if (_selectedSubject == 'Tutte le materie') {
         firstPeriodAverages =
-            await dbHelper.returnAverageByDatePeriod(periodName: 'first_period');
+            await repo.returnAverageByDatePeriod(periodName: 'first_period');
         secondPeriodAverages =
-            await dbHelper.returnAverageByDatePeriod(periodName: 'second_period');
+            await repo.returnAverageByDatePeriod(periodName: 'second_period');
       } else {
-        firstPeriodAverages = await dbHelper.returnAverageBySubjectAndPeriod(
+        firstPeriodAverages = await repo.returnAverageBySubjectAndPeriod(
             periodName: 'first_period', subjectName: _selectedSubject!);
-        secondPeriodAverages = await dbHelper.returnAverageBySubjectAndPeriod(
+        secondPeriodAverages = await repo.returnAverageBySubjectAndPeriod(
             periodName: 'second_period', subjectName: _selectedSubject!);
       }
 
@@ -205,13 +207,13 @@ class _StatisticsPageState extends State<StatisticsPage> {
 
       if (_selectedSubject == 'Tutte le materie') {
         firstCounts =
-            await dbHelper.returnGradeProportionsByPeriod('first_period');
+            await repo.returnGradeProportionsByPeriod('first_period');
         secondCounts =
-            await dbHelper.returnGradeProportionsByPeriod('second_period');
+            await repo.returnGradeProportionsByPeriod('second_period');
       } else {
-        firstCounts = await dbHelper.returnGradeProportionsByPeriodAndSubject(
+        firstCounts = await repo.returnGradeProportionsByPeriodAndSubject(
             'first_period', _selectedSubject!);
-        secondCounts = await dbHelper.returnGradeProportionsByPeriodAndSubject(
+        secondCounts = await repo.returnGradeProportionsByPeriodAndSubject(
             'second_period', _selectedSubject!);
       }
 
@@ -234,11 +236,11 @@ class _StatisticsPageState extends State<StatisticsPage> {
       final Map<String, int> countsByType;
 
       if (_selectedSubject == 'Tutte le materie') {
-        averagesByType = await dbHelper.getOverallAveragesByType();
-        countsByType = await dbHelper.getGradeCountByType(null);
+        averagesByType = await repo.getOverallAveragesByType();
+        countsByType = await repo.getGradeCountByType(null);
       } else {
-        averagesByType = await dbHelper.getAveragesByType(_selectedSubject!);
-        countsByType = await dbHelper.getGradeCountByType(_selectedSubject);
+        averagesByType = await repo.getAveragesByType(_selectedSubject!);
+        countsByType = await repo.getGradeCountByType(_selectedSubject);
       }
 
       setState(() {

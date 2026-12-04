@@ -1,11 +1,14 @@
+import 'dart:convert';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:file_selector/file_selector.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
-import '../database_helper.dart';
 import '../providers/education_mode_provider.dart';
+import '../repository/grades_repository.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -249,7 +252,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         ? int.parse(_saveFormat.format(selectedEnd!))
                         : null;
 
-                    final result = await DatabaseHelper().setPeriod(
+                    final result = await context.read<GradesRepository>().setPeriod(
                         periodName.contains('Primo') || periodName.contains('1°')
                             ? 'first_period'
                             : 'second_period',
@@ -285,14 +288,78 @@ class _SettingsPageState extends State<SettingsPage> {
     ScaffoldMessenger.of(context).showSnackBar(
       const SnackBar(content: Text('Esportazione del database in corso...')),
     );
-    final result = await DatabaseHelper().exportDatabase();
+    final result = await context.read<GradesRepository>().exportDatabase();
     if (mounted) {
       ScaffoldMessenger.of(context).hideCurrentSnackBar();
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(result)));
     }
   }
 
+  void _handleExportCsv() async {
+    final repo = context.read<GradesRepository>();
+    final isUni = context.read<EducationModeProvider>().isUniversity;
+    final messenger = ScaffoldMessenger.of(context);
+
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Esportazione CSV in corso...')),
+    );
+
+    try {
+      final csv = await repo.exportGradesCsv(isUniversity: isUni);
+      if (csv.isEmpty) {
+        if (mounted) {
+          messenger.hideCurrentSnackBar();
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Nessun dato da esportare in CSV.')),
+          );
+        }
+        return;
+      }
+
+      final fileName = isUni ? 'grades_universita.csv' : 'grades_scuola.csv';
+      if (Platform.isLinux || Platform.isWindows || Platform.isMacOS) {
+        final saveLocation = await getSaveLocation(suggestedName: fileName);
+        final path = saveLocation?.path;
+        if (path == null) {
+          if (mounted) {
+            messenger.hideCurrentSnackBar();
+            messenger.showSnackBar(
+              const SnackBar(content: Text('Esportazione annullata.')),
+            );
+          }
+          return;
+        }
+        await File(path).writeAsString(csv, flush: true);
+        if (mounted) {
+          messenger.hideCurrentSnackBar();
+          messenger.showSnackBar(
+            SnackBar(content: Text('CSV esportato in:\n$path')),
+          );
+        }
+      } else {
+        final xFile = XFile.fromData(
+          utf8.encode(csv),
+          mimeType: 'text/csv',
+          name: fileName,
+        );
+        await Share.shareXFiles([xFile], text: 'Esportazione CSV ($fileName)');
+        if (mounted) {
+          messenger.hideCurrentSnackBar();
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(content: Text('Errore durante l\'esportazione CSV: $e')),
+        );
+      }
+    }
+  }
+
   void _handleImportDatabase() async {
+    final repo = context.read<GradesRepository>();
     try {
       final XTypeGroup typeGroup = XTypeGroup(
         label: 'Database SQLite',
@@ -307,7 +374,7 @@ class _SettingsPageState extends State<SettingsPage> {
         );
       }
 
-      final result = await DatabaseHelper().importDatabase(file.path);
+      final result = await repo.importDatabase(file.path);
 
       if (mounted) {
         ScaffoldMessenger.of(context).hideCurrentSnackBar();
@@ -341,7 +408,7 @@ class _SettingsPageState extends State<SettingsPage> {
           TextButton(
             onPressed: () async {
               Navigator.pop(context);
-              final success = await DatabaseHelper().clearAllData();
+              final success = await context.read<GradesRepository>().clearAllData();
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   SnackBar(
@@ -661,6 +728,17 @@ class _SettingsPageState extends State<SettingsPage> {
                 title: const Text('Esporta Database'),
                 subtitle: const Text('Salva un backup del database'),
                 onTap: _handleExportDatabase,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Card(
+              elevation: 1,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              child: ListTile(
+                leading: Icon(Icons.table_view, color: Theme.of(context).colorScheme.primary),
+                title: const Text('Esporta Dati in CSV'),
+                subtitle: const Text('Esporta materie e voti in formato CSV'),
+                onTap: _handleExportCsv,
               ),
             ),
             const SizedBox(height: 8),

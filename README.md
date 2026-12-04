@@ -1,26 +1,44 @@
 # 📚 Grades
-Grades è un'app Flutter per la gestione dei voti scolastici: puoi registrare materie, voti, obiettivi e analizzare l'andamento nel tempo con grafici interattivi!
+
+**Grades** è un'app Flutter per la gestione completa del percorso di studi, progettata sia per la **Scuola** sia per l'**Università**, con archiviazione locale affidabile su SQLite e database separati per ciascuna modalità.
 
 ## ✨ Funzionalità principali
-📋 Gestione completa di materie, voti e obiettivi
 
-📈 Grafici di andamento della media nel tempo
+### Funzionalità comuni
+- 📋 Gestione completa di materie/esami, voti, pesi e obiettivi
+- 📈 Grafici interattivi di andamento e distribuzione dei voti
+- 📒 Diario, calendario eventi (verifiche, compiti, appelli, consegne) e orario settimanale
+- 💾 Esportazione e ripristino del database SQLite con verifica di integrità
+- 🎨 Interfaccia Material 3 con supporto temi chiari/scuri e colori dinamici
 
-📊 Distribuzione dei voti per periodo scolastico
+### Modalità Scuola
+- 📅 Configurazione dei periodi didattici (quadrimestri / trimestri)
+- 🧠 Calcolo automatico delle medie ponderate e arrotondate per materia e periodo
+- 🗂️ Archiviazione dell'anno scolastico con salvataggio di backup
 
-🛠️ Personalizzazione di voti minimi/massimi e periodi (quadrimestri)
+### Modalità Università
+- 🎓 Gestione CFU, stato degli esami (`pianificato`, `sostenuto`, `verbalizzato`) e date d'appello
+- ⚖️ Calcolo della media ponderata per CFU, media aritmetica, CFU acquisiti e proiezione voto di laurea
+- 🏅 Supporto configurabile per **30 e Lode** e gestione delle **Idoneità**
+- 📥 Importazione assistita del piano di studi dai principali portali universitari italiani (Esse3, Cineca, Sapienza, Gomp, Polimi, PoliTo, UniBo, UniPd, ecc.)
 
-🧠 Calcolo automatico delle medie arrotondate
+## 🛠️ Sviluppo e Test
 
-🎨 Interfaccia moderna basata su Material 3
+Requisiti: Flutter SDK (`>= 3.4.3 < 4.0.0` Dart SDK).
 
-📒 Tieni traccia dei tuoi compiti e inserisci il tuo orario settimanale
+```bash
+flutter pub get
+flutter analyze
+flutter test
+```
 
-## ✨ Funzionalità future
+## 💾 Backup e Ripristino
+I dati di Scuola e Università sono salvati in due database SQLite indipendenti (`grades_school.sqlite3` e `grades_university.sqlite3`). Prima di ogni importazione, il file viene validato (`PRAGMA integrity_check` e controllo tabelle) e viene creato un punto di ripristino automatico per evitare perdite di dati.
 
-- Supporto salvataggio su cloud
-
+## 🚀 Funzionalità future
+- Esportazione report in CSV e PDF
+- Miglioramento dei simulatori e degli obiettivi di percorso
+- Sincronizzazione cloud offline-first multi-dispositivo
 
 ## 🙌 Contributi
-Contributi, feedback e miglioramenti sono benvenuti!
-Apri una Issue o manda una Pull Request 🚀
+Contributi, feedback e miglioramenti sono benvenuti! Apri una Issue o manda una Pull Request.

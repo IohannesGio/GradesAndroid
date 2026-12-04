@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
 import '../providers/education_mode_provider.dart';
-import '../database_helper.dart';
+import '../repository/grades_repository.dart';
 import '../widgets/smart_import_dialog.dart';
 
 class OnboardingPage extends StatefulWidget {
@@ -52,12 +52,12 @@ class _OnboardingPageState extends State<OnboardingPage> {
 
   Future<void> _finishOnboarding() async {
     final provider = Provider.of<EducationModeProvider>(context, listen: false);
+    final repo = context.read<GradesRepository>();
 
     // Save initial subjects if provided
-    final dbHelper = DatabaseHelper();
     for (String s in _initialSubjects) {
       if (s.trim().isNotEmpty) {
-        await dbHelper.addSubject(
+        await repo.addSubject(
           s.trim(),
           cfu: _selectedMode == EducationMode.university ? 6 : 0,
         );
@@ -109,7 +109,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                         decoration: BoxDecoration(
                           color: _currentPage == index
                               ? colorScheme.primary
-                              : colorScheme.primary.withOpacity(0.3),
+                              : colorScheme.primary.withValues(alpha: 0.3),
                           borderRadius: BorderRadius.circular(4),
                         ),
                       );
@@ -195,7 +195,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
           Text(
             'Scegli il tuo percorso attuale per costruire l\'interfaccia ideale per i tuoi studi.',
             style: theme.textTheme.bodyLarge?.copyWith(
-              color: theme.textTheme.bodyMedium?.color?.withOpacity(0.8),
+              color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.8),
             ),
           ).animate().fadeIn(delay: 100.ms),
 
@@ -258,8 +258,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
           padding: const EdgeInsets.all(20),
           decoration: BoxDecoration(
             color: isSelected
-                ? colorScheme.primaryContainer.withOpacity(0.4)
-                : colorScheme.surfaceContainerHigh.withOpacity(0.5),
+                ? colorScheme.primaryContainer.withValues(alpha: 0.4)
+                : colorScheme.surfaceContainerHigh.withValues(alpha: 0.5),
             borderRadius: BorderRadius.circular(20),
             border: Border.all(
               color: isSelected ? colorScheme.primary : Colors.transparent,
@@ -313,7 +313,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                       subtitle,
                       style: TextStyle(
                         fontSize: 13,
-                        color: Theme.of(context).textTheme.bodyMedium?.color?.withOpacity(0.7),
+                        color: Theme.of(context).textTheme.bodyMedium?.color?.withValues(alpha: 0.7),
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -321,8 +321,8 @@ class _OnboardingPageState extends State<OnboardingPage> {
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                       decoration: BoxDecoration(
                         color: isSelected
-                            ? colorScheme.primary.withOpacity(0.15)
-                            : colorScheme.outline.withOpacity(0.1),
+                            ? colorScheme.primary.withValues(alpha: 0.15)
+                            : colorScheme.outline.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(8),
                       ),
                       child: Text(
@@ -369,7 +369,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 ? 'Personalizza i parametri per il tuo percorso universitario.'
                 : 'Imposta la scala di valutazione per il tuo anno scolastico.',
             style: theme.textTheme.bodyLarge?.copyWith(
-              color: theme.textTheme.bodyMedium?.color?.withOpacity(0.8),
+              color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.8),
             ),
           ).animate().fadeIn(delay: 100.ms),
 
@@ -378,7 +378,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
           // Passing grade card
           Card(
             elevation: 0,
-            color: colorScheme.surfaceContainerHigh.withOpacity(0.5),
+            color: colorScheme.surfaceContainerHigh.withValues(alpha: 0.5),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -420,7 +420,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
           // Max grade card
           Card(
             elevation: 0,
-            color: colorScheme.surfaceContainerHigh.withOpacity(0.5),
+            color: colorScheme.surfaceContainerHigh.withValues(alpha: 0.5),
             shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -462,7 +462,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
             // Target CFU setup card
             Card(
               elevation: 0,
-              color: colorScheme.surfaceContainerHigh.withOpacity(0.5),
+              color: colorScheme.surfaceContainerHigh.withValues(alpha: 0.5),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               child: Padding(
                 padding: const EdgeInsets.all(16),
@@ -493,7 +493,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
             // 30 e Lode rule setup card
             Card(
               elevation: 0,
-              color: colorScheme.surfaceContainerHigh.withOpacity(0.5),
+              color: colorScheme.surfaceContainerHigh.withValues(alpha: 0.5),
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
               child: Padding(
                 padding: const EdgeInsets.all(16),
@@ -589,7 +589,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                 ? 'Aggiungi i tuoi primi esami (potrai sempre farlo dopo).'
                 : 'Aggiungi le tue prime materie (potrai sempre aggiungerne altre in seguito).',
             style: theme.textTheme.bodyLarge?.copyWith(
-              color: theme.textTheme.bodyMedium?.color?.withOpacity(0.8),
+              color: theme.textTheme.bodyMedium?.color?.withValues(alpha: 0.8),
             ),
           ).animate().fadeIn(delay: 100.ms),
 
@@ -704,7 +704,7 @@ class _OnboardingPageState extends State<OnboardingPage> {
                         Icon(
                           Icons.playlist_add,
                           size: 48,
-                          color: colorScheme.outline.withOpacity(0.5),
+                          color: colorScheme.outline.withValues(alpha: 0.5),
                         ),
                         const SizedBox(height: 8),
                         Text(

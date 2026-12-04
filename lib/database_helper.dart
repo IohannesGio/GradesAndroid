@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
@@ -7,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:intl/intl.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:file_selector/file_selector.dart';
+import 'services/grade_calculator.dart';
 
 // ---------- CLASSI ----------
 
@@ -281,10 +283,34 @@ class DatabaseHelper {
   static const String _schoolDbName = "grades_school.sqlite3";
   static const String _universityDbName = "grades_university.sqlite3";
   static const String _legacyDbName = "grades.sqlite3";
+  static const String legacyMigrationPrefKey = 'legacy_db_migrated_v1';
+  static const int currentSchemaVersion = 5;
+
+  @visibleForTesting
+  static Future<Directory> Function()? documentsDirectoryProvider;
+
+  @visibleForTesting
+  static Future<SharedPreferences> Function()? sharedPreferencesProvider;
+
+  Future<Directory> _getDocumentsDirectory() {
+    final provider = documentsDirectoryProvider;
+    if (provider != null) {
+      return provider();
+    }
+    return getApplicationDocumentsDirectory();
+  }
+
+  Future<SharedPreferences> _getSharedPreferences() {
+    final provider = sharedPreferencesProvider;
+    if (provider != null) {
+      return provider();
+    }
+    return SharedPreferences.getInstance();
+  }
 
   /// Restituisce la connessione database attiva in base alla modalità selezionata (Scuola o Università).
   Future<Database> get database async {
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _getSharedPreferences();
     final modeStr = prefs.getString('education_mode') ?? 'school';
     final isUni = modeStr == 'university';
 
@@ -314,67 +340,238 @@ class DatabaseHelper {
     }
   }
 
-  Future<Database> _initDatabaseForName(String dbName) async {
-    Directory documentsDirectory = await getApplicationDocumentsDirectory();
-    String path = join(documentsDirectory.path, dbName);
-    String legacyPath = join(documentsDirectory.path, _legacyDbName);
+  /// Migra in sicurezza il vecchio database `grades.sqlite3` verso `grades_school.sqlite3`
+  /// una sola volta, senza mai duplicarlo in `grades_university.sqlite3`.
+  @visibleForTesting
+  static Future<bool> migrateLegacyDatabaseIfNeeded(
+    Directory documentsDirectory,
+    String targetDbName, {
+    SharedPreferences? prefs,
+  }) async {
+    // Il database legacy appartiene esclusivamente alla modalità scuola.
+    if (targetDbName != _schoolDbName) {
+      return false;
+    }
 
-    // Se il nuovo file DB non esiste ma esiste il vecchio file legacy 'grades.sqlite3', copialo come punto di partenza
-    final targetFile = File(path);
+    if (prefs?.getBool(legacyMigrationPrefKey) == true) {
+      return false;
+    }
+
+    final targetPath = join(documentsDirectory.path, _schoolDbName);
+    final legacyPath = join(documentsDirectory.path, _legacyDbName);
+    final migratingPath = '$targetPath.migrating';
+
+    final targetFile = File(targetPath);
     final legacyFile = File(legacyPath);
 
-    if (!await targetFile.exists() && await legacyFile.exists()) {
-      try {
-        await legacyFile.copy(path);
-        print('Migrati i dati dal vecchio database $_legacyDbName a $dbName');
-      } catch (e) {
-        print('Errore durante la migrazione del file DB legacy: $e');
+    // Ripulisci eventuali file temporanei lasciati da una migrazione interrotta.
+    for (final stalePath in [migratingPath, '$migratingPath-wal', '$migratingPath-shm']) {
+      final staleFile = File(stalePath);
+      if (await staleFile.exists()) {
+        await staleFile.delete();
       }
     }
+
+    // Se il database scuola esiste già, non sovrascriverlo mai.
+    if (await targetFile.exists()) {
+      if (await legacyFile.exists()) {
+        final backupLegacyPath = '$legacyPath.bak';
+        if (!await File(backupLegacyPath).exists()) {
+          await legacyFile.rename(backupLegacyPath);
+        }
+      }
+      await prefs?.setBool(legacyMigrationPrefKey, true);
+      return false;
+    }
+
+    if (!await legacyFile.exists()) {
+      return false;
+    }
+
+    final legacyWal = File('$legacyPath-wal');
+    final legacyShm = File('$legacyPath-shm');
+
+    try {
+      await legacyFile.copy(migratingPath);
+      if (await legacyWal.exists()) {
+        await legacyWal.copy('$migratingPath-wal');
+      }
+      if (await legacyShm.exists()) {
+        await legacyShm.copy('$migratingPath-shm');
+      }
+
+      final migratingFile = File(migratingPath);
+      final legacyLength = await legacyFile.length();
+      if (!await migratingFile.exists() || (legacyLength > 0 && await migratingFile.length() != legacyLength)) {
+        throw StateError('Verifica della copia legacy fallita per $migratingPath');
+      }
+
+      await migratingFile.rename(targetPath);
+      if (await File('$migratingPath-wal').exists()) {
+        await File('$migratingPath-wal').rename('$targetPath-wal');
+      }
+      if (await File('$migratingPath-shm').exists()) {
+        await File('$migratingPath-shm').rename('$targetPath-shm');
+      }
+
+      final backupLegacyPath = '$legacyPath.bak';
+      if (await File(backupLegacyPath).exists()) {
+        await File(backupLegacyPath).delete();
+      }
+      await legacyFile.rename(backupLegacyPath);
+      if (await legacyWal.exists()) {
+        await legacyWal.delete();
+      }
+      if (await legacyShm.exists()) {
+        await legacyShm.delete();
+      }
+
+      await prefs?.setBool(legacyMigrationPrefKey, true);
+      return true;
+    } catch (e) {
+      for (final tempPath in [migratingPath, '$migratingPath-wal', '$migratingPath-shm']) {
+        final tempFile = File(tempPath);
+        if (await tempFile.exists()) {
+          try {
+            await tempFile.delete();
+          } catch (_) {}
+        }
+      }
+      rethrow;
+    }
+  }
+
+  Future<Database> _initDatabaseForName(String dbName) async {
+    final documentsDirectory = await _getDocumentsDirectory();
+    final prefs = await _getSharedPreferences();
+    final path = join(documentsDirectory.path, dbName);
+
+    await migrateLegacyDatabaseIfNeeded(
+      documentsDirectory,
+      dbName,
+      prefs: prefs,
+    );
 
     final db = await openDatabase(
       path,
-      version: 4,
+      version: currentSchemaVersion,
       onCreate: _onCreate,
       onUpgrade: _onUpgrade,
     );
-    await _ensureSchemaUpToDate(db);
+    await verifySchema(db);
     return db;
   }
 
-  Future<void> _ensureSchemaUpToDate(Database db) async {
-    try {
-      final gradesInfo = await db.rawQuery('PRAGMA table_info(grades)');
-      final columnNames = gradesInfo.map((c) => c['name']?.toString().toLowerCase()).toSet();
-      if (!columnNames.contains('note')) {
-        try {
-          await db.execute('ALTER TABLE grades ADD COLUMN note TEXT');
-        } catch (_) {}
+  Future<Set<String>> _getColumnNames(DatabaseExecutor db, String tableName) async {
+    final info = await db.rawQuery('PRAGMA table_info($tableName)');
+    return info
+        .map((c) => c['name']?.toString().toLowerCase())
+        .whereType<String>()
+        .toSet();
+  }
+
+  Future<void> _migrateV1ToV2(DatabaseExecutor db) async {
+    final gradesColumns = await _getColumnNames(db, 'grades');
+    if (!gradesColumns.contains('note')) {
+      await db.execute('ALTER TABLE grades ADD COLUMN note TEXT');
+    }
+  }
+
+  Future<void> _migrateV2ToV3(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS timetable (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        subject_name TEXT NOT NULL,
+        day_of_week INTEGER NOT NULL,
+        start_time TEXT NOT NULL,
+        end_time TEXT NOT NULL,
+        room TEXT,
+        teacher TEXT
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS calendar_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        description TEXT,
+        date INTEGER NOT NULL,
+        type TEXT NOT NULL,
+        subject TEXT
+      )
+    ''');
+    await db.execute('''
+      INSERT OR IGNORE INTO periods (name, start_date, end_date)
+      VALUES
+      ('first_period', NULL, NULL),
+      ('second_period', NULL, NULL)
+    ''');
+  }
+
+  Future<void> _migrateV3ToV4(DatabaseExecutor db) async {
+    final subjectColumns = await _getColumnNames(db, 'subject_list');
+    if (!subjectColumns.contains('cfu')) {
+      await db.execute('ALTER TABLE subject_list ADD COLUMN cfu INTEGER DEFAULT 6');
+    }
+    if (!subjectColumns.contains('status')) {
+      await db.execute("ALTER TABLE subject_list ADD COLUMN status TEXT DEFAULT 'planned'");
+    }
+    if (!subjectColumns.contains('exam_date')) {
+      await db.execute('ALTER TABLE subject_list ADD COLUMN exam_date INTEGER');
+    }
+  }
+
+  Future<void> _migrateV4ToV5(DatabaseExecutor db) async {
+    await _migrateV1ToV2(db);
+    await _migrateV2ToV3(db);
+    await _migrateV3ToV4(db);
+  }
+
+  /// Verifica che tutte le tabelle e colonne richieste dallo schema corrente siano presenti.
+  @visibleForTesting
+  static Future<void> verifySchema(DatabaseExecutor db) async {
+    const requiredTables = <String>[
+      'subject_list',
+      'grades',
+      'settings',
+      'periods',
+      'timetable',
+      'calendar_events',
+    ];
+
+    final tableRows = await db.rawQuery(
+      "SELECT name FROM sqlite_master WHERE type = 'table'",
+    );
+    final existingTables = tableRows
+        .map((r) => r['name']?.toString().toLowerCase())
+        .whereType<String>()
+        .toSet();
+
+    for (final table in requiredTables) {
+      if (!existingTables.contains(table)) {
+        throw StateError('Verifica schema fallita: tabella mancante "$table".');
       }
-    } catch (e) {
-      print('Schema migration error for grades: $e');
     }
 
-    try {
-      final subjectInfo = await db.rawQuery('PRAGMA table_info(subject_list)');
-      final columnNames = subjectInfo.map((c) => c['name']?.toString().toLowerCase()).toSet();
-      if (!columnNames.contains('cfu')) {
-        try {
-          await db.execute('ALTER TABLE subject_list ADD COLUMN cfu INTEGER DEFAULT 6');
-        } catch (_) {}
+    const requiredColumns = <String, List<String>>{
+      'subject_list': ['id', 'subject', 'objective', 'cfu', 'status', 'exam_date'],
+      'grades': ['id', 'subject_name', 'grade', 'date', 'weight', 'type', 'note'],
+      'settings': ['id', 'primary_colour'],
+      'periods': ['name', 'start_date', 'end_date'],
+      'timetable': ['id', 'subject_name', 'day_of_week', 'start_time', 'end_time', 'room', 'teacher'],
+      'calendar_events': ['id', 'title', 'description', 'date', 'type', 'subject'],
+    };
+
+    for (final entry in requiredColumns.entries) {
+      final info = await db.rawQuery('PRAGMA table_info(${entry.key})');
+      final cols = info
+          .map((c) => c['name']?.toString().toLowerCase())
+          .whereType<String>()
+          .toSet();
+      for (final col in entry.value) {
+        if (!cols.contains(col)) {
+          throw StateError('Verifica schema fallita: colonna mancante "${entry.key}.$col".');
+        }
       }
-      if (!columnNames.contains('status')) {
-        try {
-          await db.execute("ALTER TABLE subject_list ADD COLUMN status TEXT DEFAULT 'planned'");
-        } catch (_) {}
-      }
-      if (!columnNames.contains('exam_date')) {
-        try {
-          await db.execute('ALTER TABLE subject_list ADD COLUMN exam_date INTEGER');
-        } catch (_) {}
-      }
-    } catch (e) {
-      print('Schema migration error for subject_list: $e');
     }
   }
 
@@ -440,24 +637,65 @@ class DatabaseHelper {
       ('first_period', NULL, NULL),
       ('second_period', NULL, NULL)
     ''');
+    // Gestisce eventuali database importati con user_version == 0 ma tabelle preesistenti.
+    await _migrateV4ToV5(db);
+    await verifySchema(db);
   }
 
   Future<void> _onUpgrade(Database db, int oldVersion, int newVersion) async {
-    await _ensureSchemaUpToDate(db);
+    if (oldVersion < 2) {
+      await _migrateV1ToV2(db);
+    }
+    if (oldVersion < 3) {
+      await _migrateV2ToV3(db);
+    }
+    if (oldVersion < 4) {
+      await _migrateV3ToV4(db);
+    }
+    if (oldVersion < 5) {
+      await _migrateV4ToV5(db);
+    }
+    await verifySchema(db);
   }
 
   // ---------- GET FUNCTIONS ----------
 
   Future<String> getDatabasePath({String? specificDbName}) async {
-    final documentsDirectory = await getApplicationDocumentsDirectory();
+    final documentsDirectory = await _getDocumentsDirectory();
     if (specificDbName != null) {
       return join(documentsDirectory.path, specificDbName);
     }
-    final prefs = await SharedPreferences.getInstance();
+    final prefs = await _getSharedPreferences();
     final modeStr = prefs.getString('education_mode') ?? 'school';
     final isUni = modeStr == 'university';
     final dbName = isUni ? _universityDbName : _schoolDbName;
     return join(documentsDirectory.path, dbName);
+  }
+
+  /// Esporta il database attivo in un percorso specifico dopo aver eseguito il checkpoint WAL.
+  Future<void> exportDatabaseToFile(String destinationPath) async {
+    final db = await database;
+    try {
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    } catch (_) {}
+
+    final String dbPath = await getDatabasePath();
+    final File dbFile = File(dbPath);
+    if (!await dbFile.exists()) {
+      throw FileSystemException('File del database non trovato', dbPath);
+    }
+
+    final destFile = File(destinationPath);
+    if (await destFile.exists()) {
+      await destFile.delete();
+    }
+
+    try {
+      await dbFile.copy(destinationPath);
+    } catch (_) {
+      final bytes = await dbFile.readAsBytes();
+      await destFile.writeAsBytes(bytes, flush: true);
+    }
   }
 
   Future<String> exportDatabase() async {
@@ -475,7 +713,7 @@ class DatabaseHelper {
         return "Errore: il file del database non è stato trovato ($dbPath).";
       }
 
-      final prefs = await SharedPreferences.getInstance();
+      final prefs = await _getSharedPreferences();
       final modeStr = prefs.getString('education_mode') ?? 'school';
       final isUni = modeStr == 'university';
       final String exportFileName = isUni ? _universityDbName : _schoolDbName;
@@ -489,20 +727,7 @@ class DatabaseHelper {
           return "Operazione annullata.";
         }
 
-        final destFile = File(path);
-        if (await destFile.exists()) {
-          try {
-            await destFile.delete();
-          } catch (_) {}
-        }
-
-        try {
-          await dbFile.copy(path);
-        } catch (copyErr) {
-          // Fallback se il file è bloccato da SQLite su Windows
-          final bytes = await dbFile.readAsBytes();
-          await destFile.writeAsBytes(bytes, flush: true);
-        }
+        await exportDatabaseToFile(path);
 
         return "Backup esportato in:\n$path";
       } else {
@@ -523,6 +748,64 @@ class DatabaseHelper {
     }
   }
 
+  Future<void> _validateBackupFile(String sourcePath) async {
+    final sourceFile = File(sourcePath);
+    if (!await sourceFile.exists()) {
+      throw const FileSystemException('File di backup non trovato');
+    }
+
+    final length = await sourceFile.length();
+    if (length < 100) {
+      throw const FormatException('Il file selezionato è vuoto o troppo piccolo per essere un database SQLite valido.');
+    }
+
+    final raf = await sourceFile.open();
+    try {
+      final header = await raf.read(16);
+      const sqliteMagic = 'SQLite format 3\x00';
+      if (header.length < 16 || String.fromCharCodes(header) != sqliteMagic) {
+        throw const FormatException('Il file selezionato non è un database SQLite valido.');
+      }
+    } finally {
+      await raf.close();
+    }
+
+    final validationDb = await openDatabase(sourcePath, readOnly: true);
+    try {
+      final integrityRows = await validationDb.rawQuery('PRAGMA integrity_check');
+      final status = integrityRows.isNotEmpty
+          ? integrityRows.first.values.first?.toString().toLowerCase()
+          : null;
+      if (status != 'ok') {
+        throw StateError('Controllo integrità SQLite fallito: $status');
+      }
+
+      final tableRows = await validationDb.rawQuery(
+        "SELECT name FROM sqlite_master WHERE type = 'table'",
+      );
+      final tables = tableRows
+          .map((r) => r['name']?.toString().toLowerCase())
+          .whereType<String>()
+          .toSet();
+      if (!tables.contains('subject_list') || !tables.contains('grades')) {
+        throw const FormatException('Il database non contiene le tabelle richieste di Grades (subject_list, grades).');
+      }
+    } finally {
+      await validationDb.close();
+    }
+  }
+
+  Future<void> _deleteWalAndShm(String dbPath) async {
+    for (final suffix in ['-wal', '-shm']) {
+      final file = File('$dbPath$suffix');
+      if (await file.exists()) {
+        try {
+          await file.delete();
+        } catch (_) {}
+      }
+    }
+  }
+
   Future<String> importDatabase(String sourcePath) async {
     try {
       final File sourceFile = File(sourcePath);
@@ -531,38 +814,54 @@ class DatabaseHelper {
         return "Errore: file non trovato.";
       }
 
+      // Valida il file di backup prima di toccare il database attivo.
+      await _validateBackupFile(sourcePath);
+
       final String dbPath = await getDatabasePath();
       final File destDbFile = File(dbPath);
+      final String rollbackPath = '$dbPath.rollback';
+      final File rollbackFile = File(rollbackPath);
 
-      // Chiudi le connessioni esistenti prima di sovrascrivere
+      // Chiudi le connessioni esistenti prima di creare il punto di ripristino
       await resetConnections();
 
-      // Rimuovi eventuali file -wal e -shm residui per evitare corruzioni
-      final walFile = File('$dbPath-wal');
-      final shmFile = File('$dbPath-shm');
-      if (await walFile.exists()) {
-        try {
-          await walFile.delete();
-        } catch (_) {}
-      }
-      if (await shmFile.exists()) {
-        try {
-          await shmFile.delete();
-        } catch (_) {}
+      bool hasRollback = false;
+      if (await destDbFile.exists()) {
+        if (await rollbackFile.exists()) {
+          await rollbackFile.delete();
+        }
+        await destDbFile.copy(rollbackPath);
+        hasRollback = true;
       }
 
       try {
-        await sourceFile.copy(dbPath);
-      } catch (_) {
-        final bytes = await sourceFile.readAsBytes();
-        await destDbFile.writeAsBytes(bytes, flush: true);
+        await _deleteWalAndShm(dbPath);
+
+        try {
+          await sourceFile.copy(dbPath);
+        } catch (_) {
+          final bytes = await sourceFile.readAsBytes();
+          await destDbFile.writeAsBytes(bytes, flush: true);
+        }
+
+        // Riapri la connessione e verifica lo schema (le migrazioni partono in automatico in openDatabase)
+        final db = await database;
+        await verifySchema(db);
+
+        if (hasRollback && await rollbackFile.exists()) {
+          await rollbackFile.delete();
+        }
+
+        return "Database importato con successo!";
+      } catch (e) {
+        await resetConnections();
+        await _deleteWalAndShm(dbPath);
+        if (hasRollback && await rollbackFile.exists()) {
+          await rollbackFile.copy(dbPath);
+          await rollbackFile.delete();
+        }
+        rethrow;
       }
-
-      // Riapri la connessione e applica eventuali migrazioni
-      final db = await database;
-      await _ensureSchemaUpToDate(db);
-
-      return "Database importato con successo!";
     } catch (e) {
       print("Errore durante l'importazione del database: $e");
       return "Si è verificato un errore durante l'importazione: $e";
@@ -1521,6 +1820,18 @@ class DatabaseHelper {
           whereArgs: [oldUpper],
         );
         await txn.update(
+          'timetable',
+          {'subject_name': newUpper},
+          where: 'subject_name = ?',
+          whereArgs: [oldUpper],
+        );
+        await txn.update(
+          'calendar_events',
+          {'subject': newUpper},
+          where: 'subject = ?',
+          whereArgs: [oldUpper],
+        );
+        await txn.update(
           'subject_list',
           {'subject': newUpper},
           where: 'subject = ?',
@@ -1671,6 +1982,16 @@ class DatabaseHelper {
         await txn.delete(
           'grades',
           where: 'subject_name = ?',
+          whereArgs: [subjectUpper],
+        );
+        await txn.delete(
+          'timetable',
+          where: 'subject_name = ?',
+          whereArgs: [subjectUpper],
+        );
+        await txn.delete(
+          'calendar_events',
+          where: 'subject = ?',
           whereArgs: [subjectUpper],
         );
         await txn.delete(
@@ -1843,36 +2164,17 @@ class DatabaseHelper {
       final subjects = await listSubjectsFull();
       if (subjects.isEmpty) return 'N/A';
 
-      double totalWeightedSum = 0.0;
-      int totalCfuEvaluated = 0;
-
-      for (var s in subjects) {
-        final grades = await listGrades(s.subjectName);
-        if (grades.isNotEmpty) {
-          double subjectAvgSum = 0.0;
-          double subjectWeightSum = 0.0;
-          for (var g in grades) {
-            // Le Idoneità NON sono voti numerici e vengono escluse dal calcolo della media ponderata
-            if (g.weight > 0 && !g.isIdoneita) {
-              double gradeValue = g.grade;
-              if (g.isLode) {
-                gradeValue = lodeNumericValue;
-              }
-              subjectAvgSum += gradeValue * g.weight;
-              subjectWeightSum += g.weight;
-            }
-          }
-          if (subjectWeightSum > 0) {
-            double subjectAverage = subjectAvgSum / subjectWeightSum;
-            totalWeightedSum += subjectAverage * s.cfu;
-            totalCfuEvaluated += s.cfu;
-          }
-        }
+      final Map<String, List<Grade>> gradesBySubject = {};
+      for (final s in subjects) {
+        gradesBySubject[s.subjectName] = await listGrades(s.subjectName);
       }
 
-      if (totalCfuEvaluated == 0) return 'N/A';
-      double weightedAverage = totalWeightedSum / totalCfuEvaluated;
-      return weightedAverage.toStringAsFixed(2);
+      final weightedAverage = GradeCalculator.calculateUniversityWeightedAverage(
+        subjects,
+        gradesBySubject,
+        lodeNumericValue: lodeNumericValue,
+      );
+      return weightedAverage != null ? weightedAverage.toStringAsFixed(2) : 'N/A';
     } catch (e) {
       print('Errore in returnWeightedAverage: $e');
       return 'N/A';
@@ -1884,20 +2186,16 @@ class DatabaseHelper {
     try {
       final db = await database;
       final maps = await db.query('grades');
-      double totalSum = 0.0;
-      int count = 0;
+      final grades = maps.map((map) => Grade.fromMap(map)).toList();
 
-      for (var map in maps) {
-        final g = Grade.fromMap(map);
-        if (g.weight > 0 && !g.isIdoneita && g.grade >= 18) {
-          final val = g.isLode ? lodeNumericValue : g.grade;
-          totalSum += val;
-          count++;
-        }
-      }
-
-      if (count == 0) return 'N/A';
-      return (totalSum / count).toStringAsFixed(2);
+      final arithmeticAverage =
+          GradeCalculator.calculateUniversityArithmeticAverage(
+        grades,
+        lodeNumericValue: lodeNumericValue,
+      );
+      return arithmeticAverage != null
+          ? arithmeticAverage.toStringAsFixed(2)
+          : 'N/A';
     } catch (e) {
       print('Errore in returnArithmeticAverage: $e');
       return 'N/A';
@@ -1908,16 +2206,11 @@ class DatabaseHelper {
   Future<int> returnAcquiredCfu() async {
     try {
       final subjects = await listSubjectsFull();
-      int acquiredCfu = 0;
-
-      for (var s in subjects) {
-        final grades = await listGrades(s.subjectName);
-        // Le Idoneità o i voti >= 18 confermano il superamento dell'esame e l'acquisizione dei CFU!
-        if (grades.any((g) => g.isIdoneita || g.grade >= 18)) {
-          acquiredCfu += s.cfu;
-        }
+      final Map<String, List<Grade>> gradesBySubject = {};
+      for (final s in subjects) {
+        gradesBySubject[s.subjectName] = await listGrades(s.subjectName);
       }
-      return acquiredCfu;
+      return GradeCalculator.calculateAcquiredCfu(subjects, gradesBySubject);
     } catch (e) {
       print('Errore in returnAcquiredCfu: $e');
       return 0;
@@ -1929,27 +2222,25 @@ class DatabaseHelper {
     double lodeNumericValue = 30.0,
     double lodeDegreeBonus = 0.0,
   }) async {
-    final weightedAvgStr = await returnWeightedAverage(lodeNumericValue: lodeNumericValue);
+    final weightedAvgStr =
+        await returnWeightedAverage(lodeNumericValue: lodeNumericValue);
     final double? weightedAvg = double.tryParse(weightedAvgStr);
     if (weightedAvg == null) return 'N/A';
 
-    double degreeBase = (weightedAvg * 110) / 30;
-
+    final allGrades = <Grade>[];
     if (lodeDegreeBonus > 0) {
       final subjects = await listSubjectsFull();
-      int lodeCount = 0;
-      for (var s in subjects) {
-        final grades = await listGrades(s.subjectName);
-        for (var g in grades) {
-          if (g.isLode) {
-            lodeCount++;
-          }
-        }
+      for (final s in subjects) {
+        allGrades.addAll(await listGrades(s.subjectName));
       }
-      degreeBase += lodeCount * lodeDegreeBonus;
     }
 
-    return degreeBase.toStringAsFixed(2);
+    final prediction = GradeCalculator.calculateDegreePrediction(
+      weightedAverage: weightedAvg,
+      grades: allGrades,
+      lodeDegreeBonus: lodeDegreeBonus,
+    );
+    return prediction != null ? prediction.toStringAsFixed(2) : 'N/A';
   }
 
   /// Restituisce tutti i voti ordinati per data (per calcolare l'andamento della media)
@@ -1999,9 +2290,22 @@ class DatabaseHelper {
       String subjectName, double grade, int date, double weight, String type,
       {String? note}) async {
     final db = await database;
+    final subjectUpper = subjectName.toUpperCase();
     try {
+      final existingSubject = await db.query(
+        'subject_list',
+        columns: ['id'],
+        where: 'subject = ?',
+        whereArgs: [subjectUpper],
+        limit: 1,
+      );
+      if (existingSubject.isEmpty) {
+        print('Errore in addGrade: materia "$subjectUpper" non trovata in subject_list');
+        return false;
+      }
+
       final gradeObj = Grade(
-          subjectName: subjectName.toUpperCase(),
+          subjectName: subjectUpper,
           grade: grade,
           date: date,
           weight: weight,
@@ -2014,27 +2318,23 @@ class DatabaseHelper {
       );
       return true;
     } catch (e) {
-      print('Errore in addGrade, eseguiamo verifica schema: $e');
-      await _ensureSchemaUpToDate(db);
-      try {
-        final gradeObj = Grade(
-            subjectName: subjectName.toUpperCase(),
-            grade: grade,
-            date: date,
-            weight: weight,
-            type: type,
-            note: note);
-        await db.insert(
-          'grades',
-          gradeObj.toMap()..remove('id'),
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
-        return true;
-      } catch (retryError) {
-        print('Errore definitivo in addGrade: $retryError');
-        return false;
-      }
+      print('Errore in addGrade: $e');
+      return false;
     }
+  }
+
+  /// Rimuove eventuali record orfani (voti o lezioni associati a materie non presenti in subject_list).
+  Future<int> cleanOrphanRecords() async {
+    final db = await database;
+    return db.transaction((txn) async {
+      final deletedGrades = await txn.rawDelete(
+        'DELETE FROM grades WHERE subject_name NOT IN (SELECT subject FROM subject_list)',
+      );
+      final deletedLessons = await txn.rawDelete(
+        'DELETE FROM timetable WHERE subject_name NOT IN (SELECT subject FROM subject_list)',
+      );
+      return deletedGrades + deletedLessons;
+    });
   }
 
   Future<bool> addLesson(Lesson lesson) async {
@@ -2264,8 +2564,9 @@ class DatabaseHelper {
             // Primo giorno
             final today = DateTime.now();
             final diff = today.difference(date).inDays;
-            if (diff > 1)
+            if (diff > 1) {
               break; // Lo streak è rotto se l'ultimo voto non è oggi o ieri
+            }
             streak = 1;
             lastDate = date;
           } else {
@@ -2513,9 +2814,7 @@ class DatabaseHelper {
         await txn.delete('grades');
         await txn.delete('timetable');
 
-        try {
-          await txn.delete('calendar_events');
-        } catch (e) {}
+        await txn.delete('calendar_events');
 
         await txn.update('periods', {'start_date': null, 'end_date': null});
       });

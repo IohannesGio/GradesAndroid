@@ -5,6 +5,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
 import '../database_helper.dart';
 import '../providers/education_mode_provider.dart';
+import '../repository/grades_repository.dart';
 import '../services/widget_service.dart';
 import '../utils/date_utils.dart';
 import '../utils/grade_colors.dart';
@@ -20,7 +21,6 @@ class SubjectDetailPage extends StatefulWidget {
 }
 
 class _SubjectDetailPageState extends State<SubjectDetailPage> {
-  final dbHelper = DatabaseHelper();
   List<Grade> _grades = [];
   String _averagePeriod = 'N/A';
   String _averageFirstPeriod = 'N/A';
@@ -59,9 +59,10 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
   }
 
   Future<void> _loadSubjectData() async {
-    final grades = await dbHelper.listGrades(widget.subjectName);
-    final avgPeriod = await dbHelper.returnAverageByPeriodBis(widget.subjectName);
-    final details = await dbHelper.getSubjectDetails(widget.subjectName);
+    final repo = context.read<GradesRepository>();
+    final grades = await repo.listGradesForSubject(widget.subjectName);
+    final avgPeriod = await repo.returnAverageByPeriodBis(widget.subjectName);
+    final details = await repo.getSubjectDetails(widget.subjectName);
 
     int? firstPeriodStart;
     int? firstPeriodEnd;
@@ -82,11 +83,11 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
 
     String avg1 = 'N/A';
     if (firstPeriodStart != null && firstPeriodEnd != null) {
-      avg1 = await dbHelper.returnAverageByPeriod(
+      avg1 = await repo.returnAverageByPeriod(
           widget.subjectName, firstPeriodStart, firstPeriodEnd);
     }
 
-    final obj = await dbHelper.returnObjective(widget.subjectName);
+    final obj = await repo.returnObjective(widget.subjectName);
 
     if (mounted) {
       setState(() {
@@ -209,7 +210,7 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
 
                     const SizedBox(height: 12),
                     DropdownButtonFormField<String>(
-                      value: selectedUniExamType,
+                      initialValue: selectedUniExamType,
                       decoration: InputDecoration(
                         labelText: 'Tipologia Esame',
                         border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
@@ -272,8 +273,9 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
 
                     final double finalGrade = isIdoneita ? 30.0 : gradeVal;
 
+                    final repo = context.read<GradesRepository>();
                     if (existing == null) {
-                      await dbHelper.addGrade(
+                      await repo.addGrade(
                         widget.subjectName,
                         finalGrade,
                         dateForSaving,
@@ -282,7 +284,7 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                         note: noteText,
                       );
                     } else {
-                      await dbHelper.editGrade({
+                      await repo.editGrade({
                         'grade_id': existing.id,
                         'subject': widget.subjectName,
                         'grade': finalGrade,
@@ -369,7 +371,7 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                     keyboardType: TextInputType.number,
                   ),
                   DropdownButtonFormField<String>(
-                    value: _selectedType,
+                    initialValue: _selectedType,
                     decoration: const InputDecoration(labelText: 'Tipo'),
                     items: ['orale', 'scritto', 'pratico', 'altro'].map((String type) {
                       return DropdownMenuItem<String>(
@@ -425,12 +427,13 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                     }
 
                     if (!hasError) {
+                      final repo = context.read<GradesRepository>();
                       if (existing == null) {
-                        await dbHelper.addGrade(
+                        await repo.addGrade(
                             widget.subjectName, grade!, dateForSaving!, weight!, _selectedType,
                             note: noteController.text);
                       } else {
-                        await dbHelper.editGrade({
+                        await repo.editGrade({
                           'grade_id': existing.id,
                           'subject': widget.subjectName,
                           'grade': grade!,
@@ -478,7 +481,7 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
               onPressed: () async {
                 final newCfu = int.tryParse(cfuController.text);
                 if (newCfu != null && newCfu > 0) {
-                  await dbHelper.updateSubjectCfu(widget.subjectName, newCfu);
+                  await context.read<GradesRepository>().updateSubjectCfu(widget.subjectName, newCfu);
                   if (context.mounted) Navigator.pop(context);
                   _loadSubjectData();
                 }
@@ -521,14 +524,15 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                   onPressed: () async {
                     final newName = nameController.text.trim();
                     if (newName.isNotEmpty && newName != widget.subjectName) {
-                      try {
-                        await dbHelper.renameSubject(widget.subjectName, newName);
+                      final repo = context.read<GradesRepository>();
+                      final ok = await repo.renameSubject(widget.subjectName, newName);
+                      if (ok) {
                         if (context.mounted) {
                           Navigator.pop(context);
                           Navigator.pop(context);
                         }
-                      } catch (e) {
-                        setState(() => errorText = e.toString());
+                      } else {
+                        setState(() => errorText = repo.errorMessage ?? 'Errore durante la rinomina');
                       }
                     } else if (newName == widget.subjectName) {
                       setState(() => errorText = 'Il nuovo nome è uguale a quello attuale');
@@ -547,13 +551,14 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
   }
 
   void _deleteGrade(int id) async {
-    await dbHelper.deleteGrade(id);
+    await context.read<GradesRepository>().deleteGrade(id);
     _loadSubjectData();
     await WidgetService.updateNextExamWidget();
     HapticFeedback.lightImpact();
   }
 
   Future<void> _pickExamDate() async {
+    final repo = context.read<GradesRepository>();
     DateTime initial = DateTime.now();
     if (_subjectDetails?.examDate != null) {
       final dateInt = _subjectDetails!.examDate!;
@@ -573,7 +578,7 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
 
     if (picked != null) {
       final dateInt = int.parse(DateFormat('yyyyMMdd').format(picked));
-      await dbHelper.updateSubjectExamDate(widget.subjectName, dateInt);
+      await repo.updateSubjectExamDate(widget.subjectName, dateInt);
       await _loadSubjectData();
       await WidgetService.updateNextExamWidget();
       HapticFeedback.lightImpact();
@@ -581,7 +586,7 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
   }
 
   Future<void> _clearExamDate() async {
-    await dbHelper.updateSubjectExamDate(widget.subjectName, null);
+    await context.read<GradesRepository>().updateSubjectExamDate(widget.subjectName, null);
     await _loadSubjectData();
     await WidgetService.updateNextExamWidget();
     HapticFeedback.lightImpact();
@@ -619,7 +624,7 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
   }
 
   void _deleteSubject() async {
-    await dbHelper.deleteSubject(widget.subjectName);
+    await context.read<GradesRepository>().deleteSubject(widget.subjectName);
     if (mounted) Navigator.pop(context);
   }
 

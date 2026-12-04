@@ -5,6 +5,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
 import '../database_helper.dart';
 import '../providers/education_mode_provider.dart';
+import '../repository/grades_repository.dart';
 import '../services/widget_service.dart';
 import '../utils/grade_colors.dart';
 import '../widgets/smart_import_dialog.dart';
@@ -18,8 +19,6 @@ class HomePage extends StatefulWidget {
 }
 
 class _HomePageState extends State<HomePage> {
-  final dbHelper = DatabaseHelper();
-  
   // School mode state
   List<(String, String, String)> _subjects = [];
   String _overallAveragePeriod = 'N/A';
@@ -172,9 +171,10 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> _loadSchoolData() async {
-    final subjectsWithObjectives = await dbHelper.listSubjects();
+    final repo = context.read<GradesRepository>();
+    final subjectsWithObjectives = await repo.listSubjectsWithObjectives();
     final List<(String, String, String)> subjectsWithAverage = [];
-    final subjectAveragesPeriod = await dbHelper.returnAveragesByPeriod();
+    final subjectAveragesPeriod = await repo.returnAveragesByPeriod();
     final Map<String, String> subjectAveragesMap = Map.fromEntries(
         subjectAveragesPeriod.map((item) => MapEntry(item.$1, item.$2)));
 
@@ -191,7 +191,7 @@ class _HomePageState extends State<HomePage> {
       if (average != 'N/A') {
         final double? avgDouble = double.tryParse(average);
         if (avgDouble != null) {
-          final roundedAvgSubject = dbHelper.roundCustom(avgDouble);
+          final roundedAvgSubject = repo.roundCustom(avgDouble);
           sumOfRoundedSubjectAverages += roundedAvgSubject;
           countOfSubjectsWithAverageInPeriod++;
         }
@@ -205,8 +205,8 @@ class _HomePageState extends State<HomePage> {
               .toStringAsFixed(2);
     }
 
-    final overallAvgPeriod = await dbHelper.returnGeneralAverageByPeriod();
-    final avgObj = await dbHelper.returnAverageObjective();
+    final overallAvgPeriod = await repo.returnGeneralAverageByPeriod();
+    final avgObj = await repo.returnAverageObjective();
 
     if (mounted) {
       setState(() {
@@ -220,19 +220,21 @@ class _HomePageState extends State<HomePage> {
 
   Future<void> _loadUniversityData() async {
     final modeProvider = Provider.of<EducationModeProvider>(context, listen: false);
-    final fullSubjects = await dbHelper.listSubjectsFull();
-    final weightedAvg = await dbHelper.returnWeightedAverage(
+    final repo = context.read<GradesRepository>();
+    await repo.loadSubjects();
+    final fullSubjects = repo.subjects;
+    final weightedAvg = await repo.returnWeightedAverage(
       lodeNumericValue: modeProvider.getLodeNumericValue(),
     );
-    final totalCfu = await dbHelper.returnAcquiredCfu();
-    final degreePred = await dbHelper.returnDegreePrediction(
+    final totalCfu = await repo.returnAcquiredCfu();
+    final degreePred = await repo.returnDegreePrediction(
       lodeNumericValue: modeProvider.getLodeNumericValue(),
       lodeDegreeBonus: modeProvider.lodeRule == 'bonus_degree_0_5' ? modeProvider.lodeDegreeBonus : 0.0,
     );
 
     Map<String, String> averagesMap = {};
     for (var s in fullSubjects) {
-      final grades = await dbHelper.listGrades(s.subjectName);
+      final grades = await repo.listGradesForSubject(s.subjectName);
       if (grades.isNotEmpty) {
         // Se l'esame è un'Idoneità, non mostrare un voto numerico
         final hasIdoneita = grades.any((g) => g.isIdoneita);
@@ -346,16 +348,17 @@ class _HomePageState extends State<HomePage> {
                     final name = nameController.text.trim();
                     final cfuVal = int.tryParse(cfuController.text) ?? 6;
                     if (name.isNotEmpty) {
-                      try {
-                        await dbHelper.addSubject(
-                          name,
-                          cfu: isUni ? cfuVal : 0,
-                        );
+                      final repo = context.read<GradesRepository>();
+                      final added = await repo.addSubject(
+                        name,
+                        cfu: isUni ? cfuVal : 0,
+                      );
+                      if (added) {
                         HapticFeedback.lightImpact();
                         if (context.mounted) Navigator.pop(context);
                         _loadData();
-                      } catch (e) {
-                        setState(() => errorText = e.toString());
+                      } else {
+                        setState(() => errorText = repo.errorMessage ?? 'Materia già presente o errore di salvataggio');
                       }
                     } else {
                       setState(() => errorText = 'Il campo non può essere vuoto');
@@ -1332,20 +1335,19 @@ class _HomePageState extends State<HomePage> {
   }
 
   void _showSmartImport() async {
+    final repo = context.read<GradesRepository>();
     final result = await showSmartImportDialog(context);
     if (result != null && result.selectedExams.isNotEmpty) {
       int importedCount = 0;
       int importedCfu = 0;
       int duplicateCount = 0;
       for (final exam in result.selectedExams) {
-        try {
-          await dbHelper.addSubject(exam.title, cfu: exam.cfu);
+        final added = await repo.addSubject(exam.title, cfu: exam.cfu);
+        if (added) {
           importedCount++;
           importedCfu += exam.cfu;
-        } catch (e) {
-          if (e.toString().contains('duplicate')) {
-            duplicateCount++;
-          }
+        } else {
+          duplicateCount++;
         }
       }
       _loadData();
