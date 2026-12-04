@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import '../database_helper.dart';
 import '../services/csv_export_service.dart';
+import '../services/pdf_export_service.dart';
 
 /// Repository centralizzato e tipizzato che incapsula l'accesso a `DatabaseHelper`
 /// ed espone stato reattivo (dati, caricamento, errori) tramite `ChangeNotifier`.
@@ -366,6 +367,27 @@ class GradesRepository extends ChangeNotifier {
     }, fallback: '');
   }
 
+  Future<Uint8List> exportGradesPdf({
+    required bool isUniversity,
+    double lodeNumericValue = 30.0,
+    double lodeDegreeBonus = 0.0,
+  }) async {
+    return _runGuarded<Uint8List>(() async {
+      final allSubjects = await _dbHelper.listSubjectsFull();
+      final Map<String, List<Grade>> gradesBySubject = {};
+      for (final s in allSubjects) {
+        gradesBySubject[s.subjectName] = await _dbHelper.listGrades(s.subjectName);
+      }
+      return PdfExportService.generateGradesPdf(
+        subjects: allSubjects,
+        gradesBySubject: gradesBySubject,
+        isUniversity: isUniversity,
+        lodeNumericValue: lodeNumericValue,
+        lodeDegreeBonus: lodeDegreeBonus,
+      );
+    }, fallback: Uint8List(0));
+  }
+
   // ---------- QUERIES & ANALYTICS ----------
 
   int roundCustom(double value) => _dbHelper.roundCustom(value);
@@ -462,10 +484,14 @@ class GradesRepository extends ChangeNotifier {
     return _runGuarded<String>(() async {
       final msg = await _dbHelper.importDatabase(sourcePath);
       _subjects = await _dbHelper.listSubjectsFull();
+      _grades = [];
       _lessons = await _dbHelper.getAllLessons();
       _events = await _dbHelper.getAllCalendarEvents();
       _periods = await _dbHelper.getPeriods();
       return msg;
     }, fallback: 'Errore durante l\'importazione del database.');
   }
+
+  Future<Map<String, List<Grade>>> findSubjectsWithMultipleGrades() =>
+      _dbHelper.findSubjectsWithMultipleGrades();
 }

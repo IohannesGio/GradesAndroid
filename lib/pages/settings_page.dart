@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -353,6 +354,76 @@ class _SettingsPageState extends State<SettingsPage> {
         messenger.hideCurrentSnackBar();
         messenger.showSnackBar(
           SnackBar(content: Text('Errore durante l\'esportazione CSV: $e')),
+        );
+      }
+    }
+  }
+
+  void _handleExportPdf() async {
+    final repo = context.read<GradesRepository>();
+    final modeProvider = context.read<EducationModeProvider>();
+    final isUni = modeProvider.isUniversity;
+    final messenger = ScaffoldMessenger.of(context);
+
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      const SnackBar(content: Text('Esportazione PDF in corso...')),
+    );
+
+    try {
+      final pdfBytes = await repo.exportGradesPdf(
+        isUniversity: isUni,
+        lodeNumericValue: modeProvider.getLodeNumericValue(),
+        lodeDegreeBonus: modeProvider.lodeRule == 'bonus_degree_0_5'
+            ? modeProvider.lodeDegreeBonus
+            : 0.0,
+      );
+      if (pdfBytes.isEmpty) {
+        if (mounted) {
+          messenger.hideCurrentSnackBar();
+          messenger.showSnackBar(
+            const SnackBar(content: Text('Impossibile generare il PDF.')),
+          );
+        }
+        return;
+      }
+
+      final fileName = isUni ? 'report_universita.pdf' : 'report_scuola.pdf';
+      if (Platform.isLinux || Platform.isWindows || Platform.isMacOS) {
+        final saveLocation = await getSaveLocation(suggestedName: fileName);
+        final path = saveLocation?.path;
+        if (path == null) {
+          if (mounted) {
+            messenger.hideCurrentSnackBar();
+            messenger.showSnackBar(
+              const SnackBar(content: Text('Esportazione annullata.')),
+            );
+          }
+          return;
+        }
+        await File(path).writeAsBytes(pdfBytes, flush: true);
+        if (mounted) {
+          messenger.hideCurrentSnackBar();
+          messenger.showSnackBar(
+            SnackBar(content: Text('PDF esportato in:\n$path')),
+          );
+        }
+      } else {
+        final xFile = XFile.fromData(
+          pdfBytes,
+          mimeType: 'application/pdf',
+          name: fileName,
+        );
+        await Share.shareXFiles([xFile], text: 'Report PDF ($fileName)');
+        if (mounted) {
+          messenger.hideCurrentSnackBar();
+        }
+      }
+    } catch (e) {
+      if (mounted) {
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(
+          SnackBar(content: Text('Errore durante l\'esportazione PDF: $e')),
         );
       }
     }
@@ -739,6 +810,17 @@ class _SettingsPageState extends State<SettingsPage> {
                 title: const Text('Esporta Dati in CSV'),
                 subtitle: const Text('Esporta materie e voti in formato CSV'),
                 onTap: _handleExportCsv,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Card(
+              elevation: 1,
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+              child: ListTile(
+                leading: Icon(Icons.picture_as_pdf, color: Theme.of(context).colorScheme.primary),
+                title: const Text('Esporta Report PDF'),
+                subtitle: const Text('Genera un riepilogo stampabile in PDF'),
+                onTap: _handleExportPdf,
               ),
             ),
             const SizedBox(height: 8),

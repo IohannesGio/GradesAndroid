@@ -1,3 +1,4 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 /// Helper statico per i colori dei voti e delle card, usato in tutta l'app.

@@ -284,7 +284,7 @@ class DatabaseHelper {
   static const String _universityDbName = "grades_university.sqlite3";
   static const String _legacyDbName = "grades.sqlite3";
   static const String legacyMigrationPrefKey = 'legacy_db_migrated_v1';
-  static const int currentSchemaVersion = 5;
+  static const int currentSchemaVersion = 6;
 
   @visibleForTesting
   static Future<Directory> Function()? documentsDirectoryProvider;
@@ -459,7 +459,17 @@ class DatabaseHelper {
       onUpgrade: _onUpgrade,
     );
     await verifySchema(db);
+    await _ensureModeMetadata(db, dbName);
     return db;
+  }
+
+  Future<void> _ensureModeMetadata(DatabaseExecutor db, String dbName) async {
+    final modeValue = dbName == _universityDbName ? 'university' : 'school';
+    await db.insert(
+      'app_metadata',
+      {'key': 'education_mode', 'value': modeValue},
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
   }
 
   Future<Set<String>> _getColumnNames(DatabaseExecutor db, String tableName) async {
@@ -526,7 +536,17 @@ class DatabaseHelper {
     await _migrateV3ToV4(db);
   }
 
-  /// Verifica che tutte le tabelle e colonne richieste dallo schema corrente siano presenti.
+  Future<void> _migrateV5ToV6(DatabaseExecutor db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS app_metadata (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )
+    ''');
+  }
+
+  /// Verifica che tutte le tabelle e colonne richieste dallo schema corrente siano presenti
+  /// e che l'integrità del database SQLite sia valida.
   @visibleForTesting
   static Future<void> verifySchema(DatabaseExecutor db) async {
     const requiredTables = <String>[
@@ -536,6 +556,7 @@ class DatabaseHelper {
       'periods',
       'timetable',
       'calendar_events',
+      'app_metadata',
     ];
 
     final tableRows = await db.rawQuery(
@@ -559,6 +580,7 @@ class DatabaseHelper {
       'periods': ['name', 'start_date', 'end_date'],
       'timetable': ['id', 'subject_name', 'day_of_week', 'start_time', 'end_time', 'room', 'teacher'],
       'calendar_events': ['id', 'title', 'description', 'date', 'type', 'subject'],
+      'app_metadata': ['key', 'value'],
     };
 
     for (final entry in requiredColumns.entries) {
@@ -572,6 +594,14 @@ class DatabaseHelper {
           throw StateError('Verifica schema fallita: colonna mancante "${entry.key}.$col".');
         }
       }
+    }
+
+    final integrityRows = await db.rawQuery('PRAGMA integrity_check');
+    final integrityStatus = integrityRows.isNotEmpty
+        ? integrityRows.first.values.first?.toString().toLowerCase()
+        : null;
+    if (integrityStatus != 'ok') {
+      throw StateError('Verifica integrità SQLite fallita: $integrityStatus');
     }
   }
 
@@ -632,6 +662,12 @@ class DatabaseHelper {
       )
     ''');
     await db.execute('''
+      CREATE TABLE IF NOT EXISTS app_metadata (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      )
+    ''');
+    await db.execute('''
       INSERT OR IGNORE INTO periods (name, start_date, end_date)
       VALUES
       ('first_period', NULL, NULL),
@@ -639,6 +675,7 @@ class DatabaseHelper {
     ''');
     // Gestisce eventuali database importati con user_version == 0 ma tabelle preesistenti.
     await _migrateV4ToV5(db);
+    await _migrateV5ToV6(db);
     await verifySchema(db);
   }
 
@@ -654,6 +691,9 @@ class DatabaseHelper {
     }
     if (oldVersion < 5) {
       await _migrateV4ToV5(db);
+    }
+    if (oldVersion < 6) {
+      await _migrateV5ToV6(db);
     }
     await verifySchema(db);
   }
@@ -789,6 +829,28 @@ class DatabaseHelper {
           .toSet();
       if (!tables.contains('subject_list') || !tables.contains('grades')) {
         throw const FormatException('Il database non contiene le tabelle richieste di Grades (subject_list, grades).');
+      }
+
+      if (tables.contains('app_metadata')) {
+        final metaRows = await validationDb.query(
+          'app_metadata',
+          columns: ['value'],
+          where: 'key = ?',
+          whereArgs: ['education_mode'],
+          limit: 1,
+        );
+        if (metaRows.isNotEmpty) {
+          final backupMode = metaRows.first['value']?.toString();
+          final prefs = await _getSharedPreferences();
+          final currentMode = prefs.getString('education_mode') ?? 'school';
+          if (backupMode != null && backupMode != currentMode) {
+            final backupLabel = backupMode == 'university' ? 'Università' : 'Scuola';
+            final currentLabel = currentMode == 'university' ? 'Università' : 'Scuola';
+            throw FormatException(
+              'Questo backup appartiene alla modalità $backupLabel e non può essere importato nella modalità $currentLabel.',
+            );
+          }
+        }
       }
     } finally {
       await validationDb.close();
@@ -2304,6 +2366,9 @@ class DatabaseHelper {
         return false;
       }
 
+      final prefs = await _getSharedPreferences();
+      final isUni = (prefs.getString('education_mode') ?? 'school') == 'university';
+
       final gradeObj = Grade(
           subjectName: subjectUpper,
           grade: grade,
@@ -2311,16 +2376,64 @@ class DatabaseHelper {
           weight: weight,
           type: type,
           note: note);
-      await db.insert(
-        'grades',
-        gradeObj.toMap()..remove('id'),
-        conflictAlgorithm: ConflictAlgorithm.ignore,
-      );
+
+      if (isUni) {
+        // Modalità università: un solo voto valido per insegnamento (il nuovo sostituisce il precedente).
+        await db.transaction((txn) async {
+          final existingGrades = await txn.query(
+            'grades',
+            columns: ['id'],
+            where: 'subject_name = ?',
+            whereArgs: [subjectUpper],
+            orderBy: 'date DESC, id DESC',
+          );
+          if (existingGrades.isEmpty) {
+            await txn.insert(
+              'grades',
+              gradeObj.toMap()..remove('id'),
+              conflictAlgorithm: ConflictAlgorithm.ignore,
+            );
+          } else {
+            final keepId = existingGrades.first['id'] as int;
+            final updateMap = gradeObj.toMap()..remove('id');
+            await txn.update(
+              'grades',
+              updateMap,
+              where: 'id = ?',
+              whereArgs: [keepId],
+            );
+          }
+        });
+      } else {
+        await db.insert(
+          'grades',
+          gradeObj.toMap()..remove('id'),
+          conflictAlgorithm: ConflictAlgorithm.ignore,
+        );
+      }
       return true;
     } catch (e) {
       print('Errore in addGrade: $e');
       return false;
     }
+  }
+
+  /// Individua eventuali insegnamenti che hanno più di un voto registrato senza eliminare dati.
+  Future<Map<String, List<Grade>>> findSubjectsWithMultipleGrades() async {
+    final db = await database;
+    final rows = await db.rawQuery('''
+      SELECT subject_name
+      FROM grades
+      GROUP BY subject_name
+      HAVING COUNT(*) > 1
+    ''');
+    final Map<String, List<Grade>> result = {};
+    for (final row in rows) {
+      final subjectName = row['subject_name'] as String?;
+      if (subjectName == null) continue;
+      result[subjectName] = await listGrades(subjectName);
+    }
+    return result;
   }
 
   /// Rimuove eventuali record orfani (voti o lezioni associati a materie non presenti in subject_list).
@@ -2832,23 +2945,28 @@ class DatabaseHelper {
     }
   }
 
+  Future<void> _clearDatabaseTables(Database db) async {
+    await db.transaction((txn) async {
+      await txn.delete('grades');
+      await txn.delete('subject_list');
+      await txn.delete('periods');
+      await txn.delete('timetable');
+      await txn.delete('calendar_events');
+      await txn.delete('settings');
+      await txn.execute('''
+        INSERT OR IGNORE INTO periods (name, start_date, end_date)
+        VALUES
+        ('first_period', NULL, NULL),
+        ('second_period', NULL, NULL)
+      ''');
+    });
+  }
+
   /// Pulisce solo i dati del database della modalità attualmente attiva
   Future<bool> clearCurrentModeData() async {
     final db = await database;
     try {
-      await db.transaction((txn) async {
-        await txn.delete('grades');
-        await txn.delete('subject_list');
-        try { await txn.delete('periods'); } catch (_) {}
-        try { await txn.delete('timetable'); } catch (_) {}
-        try { await txn.delete('calendar_events'); } catch (_) {}
-        await txn.execute('''
-        INSERT OR IGNORE INTO periods (name, start_date, end_date)
-        VALUES 
-        ('first_period', NULL, NULL),
-        ('second_period', NULL, NULL)
-      ''');
-      });
+      await _clearDatabaseTables(db);
       return true;
     } catch (e) {
       print('Errore in clearCurrentModeData: $e');
@@ -2858,10 +2976,26 @@ class DatabaseHelper {
 
   /// Pulisce i dati di entrambi i database (Scuola e Università)
   Future<bool> clearAllData() async {
-    bool res1 = await clearCurrentModeData();
+    bool allSuccess = true;
     try {
       await resetConnections();
-    } catch (_) {}
-    return res1;
+      final docsDir = await _getDocumentsDirectory();
+      for (final dbName in [_schoolDbName, _universityDbName]) {
+        final dbPath = join(docsDir.path, dbName);
+        if (await File(dbPath).exists()) {
+          final db = await _initDatabaseForName(dbName);
+          try {
+            await _clearDatabaseTables(db);
+          } finally {
+            await db.close();
+          }
+        }
+      }
+      await resetConnections();
+    } catch (e) {
+      print('Errore in clearAllData: $e');
+      allSuccess = false;
+    }
+    return allSuccess;
   }
 }

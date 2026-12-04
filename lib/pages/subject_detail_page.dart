@@ -1,3 +1,4 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
@@ -6,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../database_helper.dart';
 import '../providers/education_mode_provider.dart';
 import '../repository/grades_repository.dart';
+import '../services/grade_calculator.dart';
 import '../services/widget_service.dart';
 import '../utils/date_utils.dart';
 import '../utils/grade_colors.dart';
@@ -1069,6 +1071,15 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
 
   /// Vista Scuola: Lista di voti multipli con medie e tipi di voto
   Widget _buildSchoolView() {
+    final targetObjective = double.tryParse(_objective);
+    final currentAvg = GradeCalculator.calculateSubjectWeightedAverage(_grades);
+    final requiredNext = (targetObjective != null && _grades.isNotEmpty)
+        ? GradeCalculator.calculateRequiredGradeForSchoolObjective(
+            grades: _grades,
+            targetObjective: targetObjective,
+          )
+        : null;
+
     return Column(
       children: [
         Padding(
@@ -1082,6 +1093,28 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
             ],
           ),
         ),
+        if (targetObjective != null && currentAvg != null && requiredNext != null)
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16.0),
+            child: Card(
+              child: ListTile(
+                dense: true,
+                leading: Icon(
+                  currentAvg >= targetObjective ? Icons.check_circle : Icons.flag_outlined,
+                  color: currentAvg >= targetObjective
+                      ? Colors.green
+                      : Theme.of(context).colorScheme.primary,
+                ),
+                title: Text(
+                  currentAvg >= targetObjective
+                      ? 'Obiettivo (${targetObjective.toStringAsFixed(1)}) raggiunto!'
+                      : requiredNext <= _maxGrade
+                          ? 'Prossimo voto (peso 1.0) per obiettivo ${targetObjective.toStringAsFixed(1)}: ${requiredNext.toStringAsFixed(2)}'
+                          : 'Per obiettivo ${targetObjective.toStringAsFixed(1)} in un solo voto servirebbe ${requiredNext.toStringAsFixed(2)}',
+                ),
+              ),
+            ),
+          ),
         const SizedBox(height: 8),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16.0),

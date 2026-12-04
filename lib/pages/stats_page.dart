@@ -1,10 +1,13 @@
 import 'dart:math';
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
+import '../database_helper.dart';
 import '../providers/education_mode_provider.dart';
 import '../repository/grades_repository.dart';
+import '../services/grade_calculator.dart';
 import '../utils/grade_colors.dart';
 import 'settings_page.dart';
 
@@ -35,6 +38,8 @@ class _StatisticsPageState extends State<StatisticsPage> {
   // Andamento medie nel tempo: liste ordinate per data di {x: esame_n, y: media}
   List<FlSpot> _uniAverageTrend = [];
   List<FlSpot> _uniArithmeticTrend = [];
+  List<Subject> _uniSubjects = [];
+  Map<String, List<Grade>> _uniGradesBySubject = {};
 
   bool _isLoading = true;
   double _passingGrade = 6.0;
@@ -123,6 +128,11 @@ class _StatisticsPageState extends State<StatisticsPage> {
         }
       }
 
+      final Map<String, List<Grade>> gradesBySubject = {};
+      for (final g in allGrades) {
+        gradesBySubject.putIfAbsent(g.subjectName.toUpperCase(), () => []).add(g);
+      }
+
       if (mounted) {
         setState(() {
           _weightedAverage = weightedAvg;
@@ -134,6 +144,8 @@ class _StatisticsPageState extends State<StatisticsPage> {
           _countsByType = countsByType;
           _uniAverageTrend = weightedSpots;
           _uniArithmeticTrend = arithmeticSpots;
+          _uniSubjects = fullSubjects;
+          _uniGradesBySubject = gradesBySubject;
           _isLoading = false;
         });
       }
@@ -965,6 +977,13 @@ class _StatisticsPageState extends State<StatisticsPage> {
         // 1. Riepilogo statistiche globali
         _buildUniSummaryCards(modeProvider),
 
+        const SizedBox(height: 12),
+        FilledButton.tonalIcon(
+          onPressed: () => _showDegreeSimulatorDialog(modeProvider),
+          icon: const Icon(Icons.calculate_outlined),
+          label: const Text('Simulatore Voto di Laurea'),
+        ),
+
         const SizedBox(height: 24),
         const Divider(thickness: 1),
         const SizedBox(height: 8),
@@ -1130,6 +1149,226 @@ class _StatisticsPageState extends State<StatisticsPage> {
             }).toList(),
           ),
       ],
+    );
+  }
+
+  void _showDegreeSimulatorDialog(EducationModeProvider modeProvider) {
+    final List<SimulatedExam> simulatedExams = [];
+    double thesisPoints = 0.0;
+    double targetAvg = 27.0;
+
+    final nameController = TextEditingController(text: 'Esame simulato');
+    final cfuController = TextEditingController(text: '6');
+    double simGrade = 27.0;
+    bool simLode = false;
+
+    showDialog(
+      context: context,
+      builder: (context) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) {
+            final lodeVal = modeProvider.getLodeNumericValue();
+            final lodeBonus = modeProvider.lodeRule == 'bonus_degree_0_5'
+                ? modeProvider.lodeDegreeBonus
+                : 0.0;
+
+            final simResult = GradeCalculator.simulateDegreeForecast(
+              subjects: _uniSubjects,
+              gradesBySubject: _uniGradesBySubject,
+              simulatedExams: simulatedExams,
+              lodeNumericValue: lodeVal,
+              lodeDegreeBonus: lodeBonus,
+              thesisPoints: thesisPoints,
+            );
+
+            final remainingCfu =
+                (modeProvider.targetCfu - simResult.totalCfuEvaluated).clamp(0, 999);
+            final requiredAvg = simResult.simulatedWeightedAverage != null
+                ? GradeCalculator.calculateRequiredAverageForTarget(
+                    currentWeightedAverage: simResult.simulatedWeightedAverage!,
+                    currentEvaluatedCfu: simResult.totalCfuEvaluated,
+                    remainingCfu: remainingCfu,
+                    targetAverage: targetAvg,
+                  )
+                : null;
+
+            return AlertDialog(
+              title: const Text('Simulatore Voto di Laurea'),
+              content: SizedBox(
+                width: double.maxFinite,
+                child: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Card(
+                        child: Padding(
+                          padding: const EdgeInsets.all(12),
+                          child: Column(
+                            children: [
+                              Text(
+                                'Media simulata: ${simResult.simulatedWeightedAverage?.toStringAsFixed(2) ?? 'N/A'}',
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'Base laurea: ${simResult.simulatedDegreeBase?.toStringAsFixed(2) ?? 'N/A'}/110',
+                              ),
+                              Text(
+                                'Voto stimato (con tesi): ${simResult.simulatedDegreeTotal?.toStringAsFixed(2) ?? 'N/A'}/110',
+                                style: Theme.of(context)
+                                    .textTheme
+                                    .titleSmall
+                                    ?.copyWith(fontWeight: FontWeight.bold),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      Text('Punti Tesi / Commissione: ${thesisPoints.toStringAsFixed(1)}'),
+                      Slider(
+                        value: thesisPoints,
+                        min: 0,
+                        max: 11,
+                        divisions: 22,
+                        label: thesisPoints.toStringAsFixed(1),
+                        onChanged: (v) => setDialogState(() => thesisPoints = v),
+                      ),
+                      const Divider(),
+                      Text(
+                        'Aggiungi esame ipotetico',
+                        style: Theme.of(context).textTheme.titleSmall,
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            flex: 2,
+                            child: TextField(
+                              controller: nameController,
+                              decoration: const InputDecoration(
+                                labelText: 'Esame',
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: cfuController,
+                              keyboardType: TextInputType.number,
+                              decoration: const InputDecoration(
+                                labelText: 'CFU',
+                                isDense: true,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text('Voto: ${simLode ? '30L' : simGrade.toInt()}'),
+                          ),
+                          Switch(
+                            value: simLode,
+                            onChanged: (v) => setDialogState(() {
+                              simLode = v;
+                              if (v) simGrade = 30.0;
+                            }),
+                          ),
+                          const Text('30L'),
+                        ],
+                      ),
+                      if (!simLode)
+                        Slider(
+                          value: simGrade,
+                          min: 18,
+                          max: 30,
+                          divisions: 12,
+                          label: simGrade.toInt().toString(),
+                          onChanged: (v) => setDialogState(() => simGrade = v),
+                        ),
+                      OutlinedButton.icon(
+                        onPressed: () {
+                          final cfu = int.tryParse(cfuController.text) ?? 6;
+                          if (cfu <= 0) return;
+                          setDialogState(() {
+                            simulatedExams.add(
+                              SimulatedExam(
+                                name: nameController.text.trim().isEmpty
+                                    ? 'Esame ${simulatedExams.length + 1}'
+                                    : nameController.text.trim(),
+                                cfu: cfu,
+                                grade: simLode ? 30.0 : simGrade,
+                                isLode: simLode,
+                              ),
+                            );
+                          });
+                        },
+                        icon: const Icon(Icons.add),
+                        label: const Text('Aggiungi alla simulazione'),
+                      ),
+                      if (simulatedExams.isNotEmpty) ...[
+                        const SizedBox(height: 8),
+                        ...simulatedExams.asMap().entries.map((entry) {
+                          final idx = entry.key;
+                          final item = entry.value;
+                          return ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text('${item.name} (${item.cfu} CFU)'),
+                            subtitle: Text(
+                              'Voto: ${item.isLode ? '30 e Lode' : item.grade.toInt()}',
+                            ),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.close, size: 18),
+                              onPressed: () => setDialogState(
+                                () => simulatedExams.removeAt(idx),
+                              ),
+                            ),
+                          );
+                        }),
+                      ],
+                      if (remainingCfu > 0) ...[
+                        const Divider(),
+                        Text(
+                          'Obiettivo media nei prossimi $remainingCfu CFU: ${targetAvg.toStringAsFixed(1)}',
+                        ),
+                        Slider(
+                          value: targetAvg,
+                          min: 18,
+                          max: 30,
+                          divisions: 24,
+                          label: targetAvg.toStringAsFixed(1),
+                          onChanged: (v) => setDialogState(() => targetAvg = v),
+                        ),
+                        if (requiredAvg != null)
+                          Text(
+                            requiredAvg > 30
+                                ? 'Media richiesta: ${requiredAvg.toStringAsFixed(2)} (oltre 30)'
+                                : requiredAvg < 18
+                                    ? 'Obiettivo già raggiunto (media richiesta: ${requiredAvg.toStringAsFixed(2)})'
+                                    : 'Media necessaria nei restanti CFU: ${requiredAvg.toStringAsFixed(2)}',
+                            style: const TextStyle(fontWeight: FontWeight.w600),
+                          ),
+                      ],
+                    ],
+                  ),
+                ),
+              ),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.pop(context),
+                  child: const Text('Chiudi'),
+                ),
+              ],
+            );
+          },
+        );
+      },
     );
   }
 }

@@ -1,3 +1,4 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../database_helper.dart';
@@ -25,6 +26,7 @@ class _DiaryPageState extends State<DiaryPage> {
 
   Map<DateTime, List<CalendarEvent>> _events = {};
   Map<DateTime, List<Grade>> _grades = {};
+  String _eventFilter = 'tutti';
 
   @override
   void initState() {
@@ -75,11 +77,37 @@ class _DiaryPageState extends State<DiaryPage> {
     try {
       final repo = context.read<GradesRepository>();
       await repo.loadEvents();
+      await repo.loadSubjects();
       final allEvents = repo.events;
       _events = {};
       for (var event in allEvents) {
         final DateTime kDay = DateTime.utc(event.date.year, event.date.month, event.date.day);
         _events.putIfAbsent(kDay, () => []).add(event);
+      }
+
+      // Includi anche le date d'appello impostate direttamente sugli insegnamenti universitari
+      for (final subject in repo.subjects) {
+        final examDateInt = subject.examDate;
+        if (examDateInt != null) {
+          final s = examDateInt.toString();
+          if (s.length == 8) {
+            final y = int.tryParse(s.substring(0, 4));
+            final m = int.tryParse(s.substring(4, 6));
+            final d = int.tryParse(s.substring(6, 8));
+            if (y != null && m != null && d != null) {
+              final kDay = DateTime.utc(y, m, d);
+              _events.putIfAbsent(kDay, () => []).add(
+                    CalendarEvent(
+                      title: 'Appello ${subject.subjectName}',
+                      description: 'Data appello salvata sull\'insegnamento',
+                      date: DateTime(y, m, d),
+                      type: 'appello',
+                      subject: subject.subjectName,
+                    ),
+                  );
+            }
+          }
+        }
       }
       _updateSelectedItems();
     } catch (e) {
@@ -325,6 +353,27 @@ class _DiaryPageState extends State<DiaryPage> {
     _loadLessons();
   }
 
+  void _deleteCalendarEvent(int id) async {
+    await context.read<GradesRepository>().deleteCalendarEvent(id);
+    _loadCalendarEvents();
+  }
+
+  List<CalendarEvent> _getUpcomingFilteredEvents() {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final upcoming = _events.values
+        .expand((list) => list)
+        .where((e) {
+          final eventDay = DateTime(e.date.year, e.date.month, e.date.day);
+          if (eventDay.isBefore(today)) return false;
+          if (_eventFilter != 'tutti' && e.type != _eventFilter) return false;
+          return true;
+        })
+        .toList();
+    upcoming.sort((a, b) => a.date.compareTo(b.date));
+    return upcoming;
+  }
+
   void _showAddEditEventDialog({CalendarEvent? existingEvent}) {
     final modeProvider = Provider.of<EducationModeProvider>(context, listen: false);
     final isUni = modeProvider.isUniversity;
@@ -508,6 +557,7 @@ class _DiaryPageState extends State<DiaryPage> {
                                 subtitle: Text(
                                   '${lesson.startTime} - ${lesson.endTime} ${lesson.room != null ? '| Aula: ${lesson.room}' : ''}',
                                 ),
+                                onTap: () => _showAddEditLessonDialog(existingLesson: lesson),
                                 trailing: IconButton(
                                   icon: const Icon(Icons.delete_outline),
                                   onPressed: () => _deleteLesson(lesson.id!),
@@ -553,6 +603,109 @@ class _DiaryPageState extends State<DiaryPage> {
                     onPageChanged: (focusedDay) => _focusedDay = focusedDay,
                     eventLoader: _getEventsForDay,
                     startingDayOfWeek: StartingDayOfWeek.monday,
+                  ),
+                  const SizedBox(height: 16),
+                  Builder(
+                    builder: (context) {
+                      final selectedDay = _selectedDay ?? _focusedDay;
+                      final kDay = DateTime.utc(selectedDay.year, selectedDay.month, selectedDay.day);
+                      final dayEvents = _events[kDay] ?? const <CalendarEvent>[];
+                      final dayGrades = _grades[kDay] ?? const <Grade>[];
+
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Giorno selezionato (${DateFormat('dd/MM/yyyy').format(selectedDay)})',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 8),
+                          if (dayEvents.isEmpty && dayGrades.isEmpty)
+                            const Text('Nessun evento o voto registrato per questo giorno.')
+                          else ...[
+                            ...dayEvents.map((ev) => Card(
+                                  child: ListTile(
+                                    dense: true,
+                                    leading: const Icon(Icons.event_note),
+                                    title: Text(ev.title),
+                                    subtitle: Text(
+                                      '${ev.type}${ev.subject != null ? ' • ${ev.subject}' : ''}'
+                                      '${ev.description.isNotEmpty ? '\n${ev.description}' : ''}',
+                                    ),
+                                    onTap: ev.id != null
+                                        ? () => _showAddEditEventDialog(existingEvent: ev)
+                                        : null,
+                                    trailing: ev.id != null
+                                        ? IconButton(
+                                            icon: const Icon(Icons.delete_outline),
+                                            onPressed: () => _deleteCalendarEvent(ev.id!),
+                                          )
+                                        : null,
+                                  ),
+                                )),
+                            ...dayGrades.map((g) => Card(
+                                  child: ListTile(
+                                    dense: true,
+                                    leading: const Icon(Icons.grade),
+                                    title: Text('${g.subjectName}: ${g.isLode ? '30L' : g.grade}'),
+                                    subtitle: Text(g.type),
+                                  ),
+                                )),
+                          ],
+                          const SizedBox(height: 16),
+                          Text(
+                            isUni ? 'Prossimi Appelli & Scadenze' : 'Prossime Verifiche & Eventi',
+                            style: Theme.of(context).textTheme.titleMedium,
+                          ),
+                          const SizedBox(height: 8),
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: Row(
+                              children: (isUni
+                                      ? ['tutti', 'appello', 'esame', 'consegna', 'altro']
+                                      : ['tutti', 'verifica', 'compiti', 'altro'])
+                                  .map((filterKey) => Padding(
+                                        padding: const EdgeInsets.only(right: 6.0),
+                                        child: ChoiceChip(
+                                          label: Text(filterKey),
+                                          selected: _eventFilter == filterKey,
+                                          onSelected: (selected) {
+                                            if (selected) {
+                                              setState(() => _eventFilter = filterKey);
+                                            }
+                                          },
+                                        ),
+                                      ))
+                                  .toList(),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Builder(
+                            builder: (context) {
+                              final upcoming = _getUpcomingFilteredEvents();
+                              if (upcoming.isEmpty) {
+                                return const Text('Nessun evento futuro per il filtro selezionato.');
+                              }
+                              return Column(
+                                children: upcoming.take(5).map((ev) {
+                                  return Card(
+                                    child: ListTile(
+                                      dense: true,
+                                      leading: const Icon(Icons.calendar_today, size: 18),
+                                      title: Text(ev.title),
+                                      subtitle: Text(
+                                        '${DateFormat('dd/MM/yyyy').format(ev.date)} • ${ev.type}'
+                                        '${ev.subject != null ? ' • ${ev.subject}' : ''}',
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              );
+                            },
+                          ),
+                        ],
+                      );
+                    },
                   ),
                   const SizedBox(height: 16),
                   Align(
