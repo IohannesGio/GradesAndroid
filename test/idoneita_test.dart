@@ -60,6 +60,12 @@ void main() {
       expect(g.isIdoneita, false);
     });
 
+    test('isIdoneita is false when note is "non approvato" or "non idoneo"', () {
+      expect(makeGrade(note: 'non approvato', grade: 17.0).isIdoneita, false);
+      expect(makeGrade(note: 'Non idoneo', grade: 17.0).isIdoneita, false);
+      expect(makeGrade(note: 'approvato', grade: 30.0).isIdoneita, true);
+    });
+
     test('isIdoneita is true when structured flag isIdoneita is true regardless of note', () {
       final g = Grade(
         subjectName: 'INGLESE',

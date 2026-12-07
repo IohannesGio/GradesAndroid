@@ -364,7 +364,9 @@ class _SettingsPageState extends State<SettingsPage> {
           mimeType: 'text/csv',
           name: fileName,
         );
-        await Share.shareXFiles([xFile], text: 'Esportazione CSV ($fileName)');
+        await SharePlus.instance.share(
+          ShareParams(files: [xFile], text: 'Esportazione CSV ($fileName)'),
+        );
         if (mounted) {
           messenger.hideCurrentSnackBar();
         }
@@ -434,7 +436,9 @@ class _SettingsPageState extends State<SettingsPage> {
           mimeType: 'application/pdf',
           name: fileName,
         );
-        await Share.shareXFiles([xFile], text: 'Report PDF ($fileName)');
+        await SharePlus.instance.share(
+          ShareParams(files: [xFile], text: 'Report PDF ($fileName)'),
+        );
         if (mounted) {
           messenger.hideCurrentSnackBar();
         }

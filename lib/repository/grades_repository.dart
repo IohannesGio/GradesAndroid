@@ -263,6 +263,16 @@ class GradesRepository extends ChangeNotifier {
     }, fallback: false);
   }
 
+  Future<bool> clearInvalidLegacyGradesForSubject(String subject) async {
+    return _runGuarded<bool>(() async {
+      final ok = await _dbHelper.clearInvalidLegacyGradesForSubject(subject);
+      if (ok) {
+        _grades = await _dbHelper.listGrades(subject);
+      }
+      return ok;
+    }, fallback: false);
+  }
+
   Future<bool> editGrade(Map<String, dynamic> data, {String? reloadSubject}) async {
     return _runGuarded<bool>(() async {
       final ok = await _dbHelper.editGrade(data);

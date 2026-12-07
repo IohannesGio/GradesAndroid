@@ -13,6 +13,7 @@ import 'services/grade_calculator.dart';
 enum GradeOperationResult {
   success,
   alreadyExists,
+  ambiguousDuplicates,
   invalidGrade,
   subjectNotFound,
   notFound,
@@ -130,13 +131,15 @@ class Grade {
   }
 
   /// Indica se il voto è una semplice Idoneità / Approvato (senza voto numerico).
-  /// Usa il flag strutturato [_isIdoneita] (colonna `is_idoneita`) con fallback legacy sulla nota.
+  /// Usa il flag strutturato [_isIdoneita] (colonna `is_idoneita`) con fallback legacy non ambiguo sulla nota.
   bool get isIdoneita {
     if (_isIdoneita) return true;
-    final lowerNote = note?.toLowerCase() ?? '';
+    final lowerNote = note?.toLowerCase().trim() ?? '';
+    if (lowerNote.isEmpty) return false;
+    if (lowerNote.contains('non idone')) return false;
     return lowerNote.contains('idoneit') ||
         lowerNote.contains('idoneita') ||
-        lowerNote.contains('approvato');
+        lowerNote == 'approvato';
   }
 
   /// Indica se il voto è "30 e Lode" — la nota è salvata come '30L' o '30L - ...' 
@@ -484,19 +487,24 @@ class DatabaseHelper {
   }
 
   /// Crea il vincolo di unicità su `grades(subject_name)` nel database universitario
-  /// solo quando non esistono già duplicati legacy.
+  /// solo quando non esistono già duplicati legacy (dopo normalizzazione `UPPER(TRIM(subject_name))`).
   Future<bool> ensureUniversityUniqueGradeIndex(DatabaseExecutor db) async {
     try {
       final duplicates = await db.rawQuery('''
-        SELECT subject_name
+        SELECT UPPER(TRIM(subject_name)) AS norm_name
         FROM grades
-        GROUP BY subject_name
+        GROUP BY UPPER(TRIM(subject_name))
         HAVING COUNT(*) > 1
         LIMIT 1
       ''');
       if (duplicates.isNotEmpty) {
         return false;
       }
+      await db.execute('''
+        UPDATE grades
+        SET subject_name = UPPER(TRIM(subject_name))
+        WHERE subject_name != UPPER(TRIM(subject_name))
+      ''');
       await db.execute(
         'CREATE UNIQUE INDEX IF NOT EXISTS idx_grades_uni_subject_unique ON grades(subject_name)',
       );
@@ -599,8 +607,11 @@ class DatabaseHelper {
       await db.execute('''
         UPDATE grades
         SET is_idoneita = 1
-        WHERE LOWER(COALESCE(note, '')) LIKE '%idoneit%'
-           OR LOWER(COALESCE(note, '')) LIKE '%approvato%'
+        WHERE (
+          LOWER(COALESCE(note, '')) LIKE '%idoneit%'
+          AND LOWER(COALESCE(note, '')) NOT LIKE '%non idone%'
+        )
+        OR LOWER(TRIM(COALESCE(note, ''))) = 'approvato'
       ''');
     }
   }
@@ -777,12 +788,17 @@ class DatabaseHelper {
     return join(documentsDirectory.path, dbName);
   }
 
-  /// Esporta il database attivo in un percorso specifico dopo aver eseguito il checkpoint WAL.
+  /// Esporta il database attivo in un percorso specifico dopo aver eseguito e verificato il checkpoint WAL
+  /// e l'integrità del file esportato.
   Future<void> exportDatabaseToFile(String destinationPath) async {
     final db = await database;
-    try {
-      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
-    } catch (_) {}
+    final checkpointRows = await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
+    if (checkpointRows.isNotEmpty) {
+      final busy = checkpointRows.first['busy'];
+      if (busy is int && busy != 0) {
+        throw StateError('Impossibile completare il checkpoint WAL prima del backup.');
+      }
+    }
 
     final String dbPath = await getDatabasePath();
     final File dbFile = File(dbPath);
@@ -800,6 +816,15 @@ class DatabaseHelper {
     } catch (_) {
       final bytes = await dbFile.readAsBytes();
       await destFile.writeAsBytes(bytes, flush: true);
+    }
+
+    try {
+      await _validateBackupFile(destinationPath);
+    } catch (e) {
+      if (await destFile.exists()) {
+        await destFile.delete();
+      }
+      rethrow;
     }
   }
 
@@ -837,9 +862,11 @@ class DatabaseHelper {
         return "Backup esportato in:\n$path";
       } else {
         final XFile fileToShare = XFile(dbPath, name: exportFileName);
-        final result = await Share.shareXFiles(
-          [fileToShare],
-          text: 'Backup del database ($exportFileName)',
+        final result = await SharePlus.instance.share(
+          ShareParams(
+            files: [fileToShare],
+            text: 'Backup del database ($exportFileName)',
+          ),
         );
         if (result.status == ShareResultStatus.success) {
           return "Operazione completata!";
@@ -2584,6 +2611,9 @@ class DatabaseHelper {
         if (existingGrades.isEmpty) {
           return GradeOperationResult.notFound;
         }
+        if (existingGrades.length > 1) {
+          return GradeOperationResult.ambiguousDuplicates;
+        }
 
         final targetId = existingGrades.first['id'] as int;
         final updateMap = gradeObj.toMap()..remove('id');
@@ -2621,8 +2651,23 @@ class DatabaseHelper {
     return result;
   }
 
+  Future<void> _createMandatoryPreReconcileBackup() async {
+    final dbPath = await getDatabasePath();
+    if (!await File(dbPath).exists()) {
+      throw FileSystemException('File del database non trovato per il backup preventivo', dbPath);
+    }
+    final docsDir = await _getDocumentsDirectory();
+    final archiveDir = Directory(join(docsDir.path, 'archives'));
+    if (!await archiveDir.exists()) {
+      await archiveDir.create(recursive: true);
+    }
+    final ts = DateFormat('yyyyMMdd_HHmmss_SSS').format(DateTime.now());
+    final backupPath = join(archiveDir.path, 'pre_reconcile_$ts.sqlite3');
+    await exportDatabaseToFile(backupPath);
+  }
+
   /// Mantiene solo il voto [keepGradeId] per un insegnamento universitario, rimuovendo eventuali duplicati legacy.
-  /// Crea prima un backup preventivo e impedisce di conservare un record invalido quando esistono voti validi.
+  /// Crea prima un backup preventivo obbligatorio e verificato; se il backup fallisce, interrompe l'operazione.
   Future<bool> reconcileUniversityDuplicateGrades(
     String subjectName,
     int keepGradeId,
@@ -2630,22 +2675,7 @@ class DatabaseHelper {
     final db = await database;
     final subjectUpper = subjectName.toUpperCase();
     try {
-      // Backup preventivo su disco se disponibile
-      try {
-        final dbPath = await getDatabasePath();
-        if (await File(dbPath).exists()) {
-          final docsDir = await _getDocumentsDirectory();
-          final archiveDir = Directory(join(docsDir.path, 'archives'));
-          if (!await archiveDir.exists()) {
-            await archiveDir.create(recursive: true);
-          }
-          final ts = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
-          final backupPath = join(archiveDir.path, 'pre_reconcile_$ts.sqlite3');
-          await exportDatabaseToFile(backupPath);
-        }
-      } catch (backupErr) {
-        print('Avviso backup pre-riconciliazione: $backupErr');
-      }
+      await _createMandatoryPreReconcileBackup();
 
       await db.transaction((txn) async {
         final rows = await txn.query(
@@ -2685,6 +2715,47 @@ class DatabaseHelper {
       return true;
     } catch (e) {
       print('Errore in reconcileUniversityDuplicateGrades: $e');
+      return false;
+    }
+  }
+
+  /// Archivia (via backup obbligatorio verificato) e rimuove eventuali record legacy TUTTI invalidi
+  /// per [subjectName], riportando l'insegnamento allo stato "senza voto".
+  Future<bool> clearInvalidLegacyGradesForSubject(String subjectName) async {
+    final db = await database;
+    final subjectUpper = subjectName.toUpperCase();
+    try {
+      await _createMandatoryPreReconcileBackup();
+
+      await db.transaction((txn) async {
+        final rows = await txn.query(
+          'grades',
+          where: 'subject_name = ?',
+          whereArgs: [subjectUpper],
+        );
+        if (rows.isEmpty) return;
+
+        final grades = rows.map((r) => Grade.fromMap(r)).toList();
+        if (grades.any(GradeCalculator.isValidUniversityGrade)) {
+          throw StateError(
+            'Impossibile rimuovere tutti i voti: esiste almeno un voto valido per $subjectUpper.',
+          );
+        }
+
+        await txn.delete(
+          'grades',
+          where: 'subject_name = ?',
+          whereArgs: [subjectUpper],
+        );
+      });
+
+      final prefs = await _getSharedPreferences();
+      if ((prefs.getString('education_mode') ?? 'school') == 'university') {
+        await ensureUniversityUniqueGradeIndex(db);
+      }
+      return true;
+    } catch (e) {
+      print('Errore in clearInvalidLegacyGradesForSubject: $e');
       return false;
     }
   }

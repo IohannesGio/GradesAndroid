@@ -151,5 +151,102 @@ void main() {
       final grades = await dbHelper.listGrades('MATEMATICA');
       expect(grades.length, 2);
     });
+
+    test('SQLite unique index blocks direct duplicate SQL insert in university mode', () async {
+      await dbHelper.addSubject('SISTEMI', cfu: 9);
+      await dbHelper.addGradeWithResult('SISTEMI', 28, 20260201, 1.0, 'scritto');
+
+      final db = await dbHelper.database;
+      await expectLater(
+        () => db.insert('grades', {
+          'subject_name': 'SISTEMI',
+          'grade': 30.0,
+          'date': 20260301,
+          'weight': 1.0,
+          'type': 'scritto',
+          'note': null,
+          'is_idoneita': 0,
+        }),
+        throwsA(isA<DatabaseException>()),
+      );
+    });
+
+    test('replaceUniversityGrade refuses operation with ambiguousDuplicates when legacy duplicates exist', () async {
+      await dbHelper.addSubject('RETI', cfu: 6);
+      final db = await dbHelper.database;
+      await db.execute('DROP INDEX IF EXISTS idx_grades_uni_subject_unique');
+      await db.insert('grades', {
+        'subject_name': 'RETI',
+        'grade': 25.0,
+        'date': 20260110,
+        'weight': 1.0,
+        'type': 'scritto',
+        'note': null,
+        'is_idoneita': 0,
+      });
+      await db.insert('grades', {
+        'subject_name': 'RETI',
+        'grade': 17.0,
+        'date': 20260115,
+        'weight': 1.0,
+        'type': 'scritto',
+        'note': null,
+        'is_idoneita': 0,
+      });
+
+      final res = await dbHelper.replaceUniversityGrade(
+        'RETI',
+        29,
+        20260201,
+        1.0,
+        'scritto',
+      );
+      expect(res, GradeOperationResult.ambiguousDuplicates);
+      expect((await dbHelper.listGrades('RETI')).length, 2);
+    });
+
+    test('clearInvalidLegacyGradesForSubject backs up and removes all-invalid legacy grades so a new grade can be added', () async {
+      await dbHelper.addSubject('LOGICA', cfu: 6);
+      final db = await dbHelper.database;
+      await db.execute('DROP INDEX IF EXISTS idx_grades_uni_subject_unique');
+      await db.insert('grades', {
+        'subject_name': 'LOGICA',
+        'grade': 16.0,
+        'date': 20260110,
+        'weight': 1.0,
+        'type': 'scritto',
+        'note': 'non approvato',
+        'is_idoneita': 0,
+      });
+      await db.insert('grades', {
+        'subject_name': 'LOGICA',
+        'grade': 17.0,
+        'date': 20260115,
+        'weight': 1.0,
+        'type': 'scritto',
+        'note': null,
+        'is_idoneita': 0,
+      });
+
+      final cleared = await dbHelper.clearInvalidLegacyGradesForSubject('LOGICA');
+      expect(cleared, isTrue);
+      expect(await dbHelper.listGrades('LOGICA'), isEmpty);
+
+      // Verify pre-reconcile backup was created in archives/
+      final archivesDir = Directory('${tempDir.path}${Platform.pathSeparator}archives');
+      expect(await archivesDir.exists(), isTrue);
+      final backupFiles = await archivesDir.list().toList();
+      expect(backupFiles, isNotEmpty);
+
+      // Now adding a valid grade must succeed.
+      final added = await dbHelper.addGradeWithResult(
+        'LOGICA',
+        27,
+        20260210,
+        1.0,
+        'scritto',
+      );
+      expect(added, GradeOperationResult.success);
+    });
   });
 }
