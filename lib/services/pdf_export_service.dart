@@ -8,6 +8,124 @@ import 'grade_calculator.dart';
 class PdfExportService {
   const PdfExportService._();
 
+  static const double _pageWidth = 595.0;
+  static const double _leftMargin = 42.0;
+  static const double _rightMargin = 42.0;
+  static const double _maxContentWidth = _pageWidth - _leftMargin - _rightMargin - 10.0;
+
+  static double _estimateCharWidth(int codeUnit, int fontSize, bool bold) {
+    double factor;
+    if (codeUnit == 0x20 ||
+        codeUnit == 0x21 ||
+        codeUnit == 0x27 ||
+        codeUnit == 0x28 ||
+        codeUnit == 0x29 ||
+        codeUnit == 0x2C ||
+        codeUnit == 0x2D ||
+        codeUnit == 0x2E ||
+        codeUnit == 0x2F ||
+        codeUnit == 0x3A ||
+        codeUnit == 0x3B ||
+        codeUnit == 0x49 || // I
+        codeUnit == 0x5B ||
+        codeUnit == 0x5D ||
+        codeUnit == 0x66 || // f
+        codeUnit == 0x69 || // i
+        codeUnit == 0x6A || // j
+        codeUnit == 0x6C || // l
+        codeUnit == 0x72 || // r
+        codeUnit == 0x74 || // t
+        codeUnit == 0x7C) {
+      factor = 0.34;
+    } else if (codeUnit == 0x4D || // M
+        codeUnit == 0x57 || // W
+        codeUnit == 0x6D || // m
+        codeUnit == 0x77) {
+      factor = 0.80;
+    } else if (codeUnit >= 0x41 && codeUnit <= 0x5A) {
+      factor = 0.72;
+    } else {
+      factor = 0.56;
+    }
+    if (bold) {
+      factor *= 1.07;
+    }
+    return factor * fontSize;
+  }
+
+  static double _estimateTextWidth(String text, int fontSize, bool bold) {
+    double width = 0;
+    for (final codeUnit in text.codeUnits) {
+      width += _estimateCharWidth(codeUnit, fontSize, bold);
+    }
+    return width;
+  }
+
+  /// Wraps [text] into one or more [_PdfLine]s so it never overflows the A4 page width.
+  static void _addWrappedLines(
+    List<_PdfLine> target,
+    String text, {
+    bool bold = false,
+    int fontSize = 10,
+    String continuationIndent = '    ',
+  }) {
+    final normalized = text.replaceAll('\r\n', '\n');
+    for (final paragraph in normalized.split('\n')) {
+      if (paragraph.trim().isEmpty) {
+        target.add(_PdfLine('', bold: bold, fontSize: fontSize));
+        continue;
+      }
+
+      if (_estimateTextWidth(paragraph, fontSize, bold) <= _maxContentWidth) {
+        target.add(_PdfLine(paragraph, bold: bold, fontSize: fontSize));
+        continue;
+      }
+
+      final leadingMatch = RegExp(r'^\s*').firstMatch(paragraph);
+      final leading = leadingMatch?.group(0) ?? '';
+      final words = paragraph.trim().split(RegExp(r'\s+'));
+
+      var currentLine = leading;
+      for (final word in words) {
+        final candidate =
+            currentLine.trim().isEmpty ? '$leading$word' : '$currentLine $word';
+        if (_estimateTextWidth(candidate, fontSize, bold) <= _maxContentWidth) {
+          currentLine = candidate;
+          continue;
+        }
+
+        if (currentLine.trim().isNotEmpty) {
+          target.add(_PdfLine(currentLine, bold: bold, fontSize: fontSize));
+          currentLine = continuationIndent;
+        }
+
+        final withIndent = '$currentLine$word';
+        if (_estimateTextWidth(withIndent, fontSize, bold) <= _maxContentWidth) {
+          currentLine = withIndent;
+        } else {
+          // Break single oversized token character-by-character.
+          var chunk = currentLine;
+          for (final rune in word.runes) {
+            final ch = String.fromCharCode(rune);
+            if (_estimateTextWidth('$chunk$ch', fontSize, bold) >
+                    _maxContentWidth &&
+                chunk.trim().isNotEmpty) {
+              target.add(_PdfLine(chunk, bold: bold, fontSize: fontSize));
+              chunk = '$continuationIndent$ch';
+            } else {
+              chunk = '$chunk$ch';
+            }
+          }
+          currentLine = chunk;
+        }
+      }
+
+      if (currentLine.trim().isNotEmpty) {
+        target.add(_PdfLine(currentLine, bold: bold, fontSize: fontSize));
+      }
+    }
+  }
+
   static String _escapePdfText(String input) {
     final normalized = input
         .replaceAll('à', 'a\'')
@@ -57,13 +175,15 @@ class PdfExportService {
     double lodeDegreeBonus = 0.0,
   }) {
     final lines = <_PdfLine>[];
-    lines.add(_PdfLine(
+    _addWrappedLines(
+      lines,
       isUniversity
           ? 'GRADES - REPORT CARRIERA UNIVERSITARIA'
           : 'GRADES - REPORT PERCORSO SCOLASTICO',
       bold: true,
       fontSize: 14,
-    ));
+      continuationIndent: '',
+    );
     lines.add(const _PdfLine('', fontSize: 10));
 
     if (isUniversity) {
@@ -84,13 +204,15 @@ class PdfExportService {
         lodeDegreeBonus: lodeDegreeBonus,
       );
 
-      lines.add(_PdfLine(
+      _addWrappedLines(
+        lines,
         'Media Ponderata: ${weighted?.toStringAsFixed(2) ?? 'N/A'}   |   '
         'CFU Acquisiti: $acquiredCfu / $plannedCfu   |   '
         'Base Laurea: ${degreePred?.toStringAsFixed(2) ?? 'N/A'}/110',
         bold: true,
         fontSize: 10,
-      ));
+        continuationIndent: '',
+      );
     } else {
       final perSubject = subjects
           .map((s) => gradesBySubject[s.subjectName] ??
@@ -98,11 +220,13 @@ class PdfExportService {
               const <Grade>[])
           .toList();
       final generalAvg = GradeCalculator.calculateSchoolGeneralAverage(perSubject);
-      lines.add(_PdfLine(
+      _addWrappedLines(
+        lines,
         'Materie: ${subjects.length}   |   Media Generale: ${generalAvg?.toStringAsFixed(2) ?? 'N/A'}',
         bold: true,
         fontSize: 10,
-      ));
+        continuationIndent: '',
+      );
     }
 
     lines.add(const _PdfLine('--------------------------------------------------------------------------------', fontSize: 10));
@@ -122,24 +246,30 @@ class PdfExportService {
                     ? '30 e Lode'
                     : single.grade.toStringAsFixed(0);
         final dateLabel = single != null ? ' (${_formatDateInt(single.date)})' : '';
-        lines.add(_PdfLine(
+        _addWrappedLines(
+          lines,
           '${subject.subjectName} [${subject.cfu} CFU] - $gradeLabel$dateLabel',
           fontSize: 10,
-        ));
+          continuationIndent: '    ',
+        );
       } else {
         final avg = GradeCalculator.calculateSubjectWeightedAverage(grades);
-        lines.add(_PdfLine(
+        _addWrappedLines(
+          lines,
           '${subject.subjectName} - Media: ${avg?.toStringAsFixed(2) ?? 'N/A'}'
           '${subject.objective != null ? ' (Obiettivo: ${subject.objective})' : ''}',
           bold: true,
           fontSize: 10,
-        ));
+          continuationIndent: '    ',
+        );
         for (final g in grades) {
-          lines.add(_PdfLine(
+          _addWrappedLines(
+            lines,
             '   - ${g.grade} (${g.type}, peso ${g.weight}, ${_formatDateInt(g.date)})'
             '${g.note != null && g.note!.isNotEmpty ? ' - ${g.note}' : ''}',
             fontSize: 9,
-          ));
+            continuationIndent: '     ',
+          );
         }
       }
     }

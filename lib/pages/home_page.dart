@@ -19,7 +19,10 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with AutomaticKeepAliveClientMixin {
+  @override
+  bool get wantKeepAlive => true;
+
   // School mode state
   List<(String, String, String)> _subjects = [];
   String _overallAveragePeriod = 'N/A';
@@ -515,7 +518,7 @@ class _HomePageState extends State<HomePage> {
           ],
         ),
       ),
-    ).animate().fadeIn(duration: 250.ms);
+    );
   }
 
   Widget _buildNextExamCountdownCard(Subject exam) {
@@ -636,7 +639,7 @@ class _HomePageState extends State<HomePage> {
           ),
         ),
       ),
-    ).animate().fadeIn(duration: 300.ms).slideY(begin: 0.1, end: 0);
+    );
   }
 
   Widget _buildSearchAndFilterBar(bool isUni) {
@@ -1110,6 +1113,7 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
+    super.build(context);
     final modeProvider = Provider.of<EducationModeProvider>(context);
     final isUni = modeProvider.isUniversity;
 

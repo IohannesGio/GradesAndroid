@@ -683,34 +683,99 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
     );
   }
 
+  Widget _buildSubjectHeaderCard(bool isUni) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+      child: Hero(
+        tag: widget.subjectName,
+        child: Material(
+          color: Colors.transparent,
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
+            decoration: BoxDecoration(
+              color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+              borderRadius: BorderRadius.circular(20),
+              border: Border.all(
+                color: colorScheme.outlineVariant.withValues(alpha: 0.6),
+                width: 1,
+              ),
+            ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Row(
+                        children: [
+                          Icon(
+                            isUni ? Icons.school_outlined : Icons.menu_book_outlined,
+                            size: 16,
+                            color: colorScheme.primary,
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            isUni ? 'INSEGNAMENTO' : 'MATERIA',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: colorScheme.primary,
+                              fontWeight: FontWeight.bold,
+                              letterSpacing: 1.1,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        widget.subjectName,
+                        style: theme.textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.bold,
+                          height: 1.25,
+                        ),
+                        softWrap: true,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    IconButton(
+                      icon: const Icon(Icons.edit_outlined, size: 20),
+                      tooltip: isUni ? 'Modifica Nome Esame' : 'Modifica Nome Materia',
+                      onPressed: _showEditSubjectNameDialog,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.delete_outline, size: 20, color: Colors.red),
+                      tooltip: isUni ? 'Elimina Esame' : 'Elimina Materia',
+                      onPressed: _confirmDeleteSubject,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final modeProvider = Provider.of<EducationModeProvider>(context);
     final isUni = modeProvider.isUniversity;
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(widget.subjectName, overflow: TextOverflow.ellipsis),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.edit_outlined),
-            tooltip: 'Modifica Nome Esame',
-            onPressed: _showEditSubjectNameDialog,
-          ),
-          IconButton(
-            icon: const Icon(Icons.delete_outline, color: Colors.red),
-            tooltip: 'Elimina Esame',
-            onPressed: _confirmDeleteSubject,
-          ),
-        ],
-      ),
-      body: Hero(
-        tag: widget.subjectName,
-        child: Material(
-          type: MaterialType.transparency,
-          child: isUni ? _buildUniversityView() : _buildSchoolView(),
-        ),
-      ),
+      appBar: AppBar(),
+      body: isUni ? _buildUniversityView() : _buildSchoolView(),
     );
   }
 
@@ -833,9 +898,10 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
       padding: const EdgeInsets.only(bottom: 24),
       child: Column(
         children: [
+          _buildSubjectHeaderCard(true),
           // Scheda CFU Insegnamento
           Padding(
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
             child: Card(
               elevation: 1,
               shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
@@ -1028,14 +1094,18 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                                 ),
                               ),
                               const SizedBox(width: 12),
-                              IconButton.outlined(
-                                onPressed: () => _deleteGrade(examGrade!.id!),
-                                icon: const Icon(Icons.delete_outline, color: Colors.red),
-                                tooltip: 'Rimuovi Voto',
-                                style: IconButton.styleFrom(
-                                  padding: const EdgeInsets.all(12),
-                                  shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(12),
+                              Expanded(
+                                child: OutlinedButton.icon(
+                                  onPressed: () => _deleteGrade(examGrade!.id!),
+                                  icon: const Icon(Icons.delete_outline, size: 18, color: Colors.red),
+                                  label: const Text('Elimina Voto', style: TextStyle(color: Colors.red)),
+                                  style: OutlinedButton.styleFrom(
+                                    foregroundColor: Colors.red,
+                                    side: BorderSide(color: Colors.red.withValues(alpha: 0.5)),
+                                    padding: const EdgeInsets.symmetric(vertical: 12),
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1082,8 +1152,9 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
 
     return Column(
       children: [
+        _buildSubjectHeaderCard(false),
         Padding(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: [

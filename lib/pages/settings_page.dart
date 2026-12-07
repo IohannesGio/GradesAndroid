@@ -6,7 +6,6 @@ import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:share_plus/share_plus.dart';
-import 'package:flutter_animate/flutter_animate.dart';
 import 'package:provider/provider.dart';
 import '../providers/education_mode_provider.dart';
 import '../repository/grades_repository.dart';
@@ -521,7 +520,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 const SizedBox(width: 8),
                 Text('Percorso di Studi', style: Theme.of(context).textTheme.titleLarge),
               ],
-            ).animate().fadeIn(duration: 400.ms).slideX(begin: -0.2, end: 0),
+            ),
 
             const SizedBox(height: 8),
 
@@ -670,7 +669,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   Text('Periodi / Quadrimestri',
                       style: Theme.of(context).textTheme.titleLarge),
                 ],
-              ).animate().fadeIn(delay: 150.ms, duration: 400.ms).slideX(begin: -0.2, end: 0),
+              ),
 
               const SizedBox(height: 8),
 
@@ -787,7 +786,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 const SizedBox(width: 8),
                 Text('Gestione Dati', style: Theme.of(context).textTheme.titleLarge),
               ],
-            ).animate().fadeIn(delay: 300.ms, duration: 400.ms).slideX(begin: -0.2, end: 0),
+            ),
 
             const SizedBox(height: 8),
 
