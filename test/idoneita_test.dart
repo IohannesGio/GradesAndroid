@@ -53,6 +53,24 @@ void main() {
       final g = makeGrade(note: '', grade: 27.0);
       expect(g.isIdoneita, false);
     });
+
+    test('isIdoneita is false when note only contains "pass" substring (e.g. ripassato)', () {
+      final g = makeGrade(note: 'Ripassato programma completo', grade: 28.0);
+      expect(g.isIdoneita, false);
+    });
+
+    test('isIdoneita is true when structured flag isIdoneita is true regardless of note', () {
+      final g = Grade(
+        subjectName: 'INGLESE',
+        grade: 30.0,
+        date: 20260101,
+        weight: 1.0,
+        type: 'Esame',
+        note: '',
+        isIdoneita: true,
+      );
+      expect(g.isIdoneita, true);
+    });
   });
 
   group('Idoneità exclusion from numeric statistics', () {

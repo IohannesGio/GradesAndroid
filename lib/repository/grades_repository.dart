@@ -181,6 +181,7 @@ class GradesRepository extends ChangeNotifier {
     double weight,
     String type, {
     String? note,
+    bool isIdoneita = false,
   }) async {
     return _runGuarded<bool>(() async {
       final ok = await _dbHelper.addGrade(
@@ -190,6 +191,23 @@ class GradesRepository extends ChangeNotifier {
         weight,
         type,
         note: note,
+        isIdoneita: isIdoneita,
+      );
+      if (ok) {
+        _grades = await _dbHelper.listGrades(subject);
+      }
+      return ok;
+    }, fallback: false);
+  }
+
+  Future<bool> reconcileUniversityDuplicateGrades(
+    String subject,
+    int keepGradeId,
+  ) async {
+    return _runGuarded<bool>(() async {
+      final ok = await _dbHelper.reconcileUniversityDuplicateGrades(
+        subject,
+        keepGradeId,
       );
       if (ok) {
         _grades = await _dbHelper.listGrades(subject);

@@ -279,6 +279,7 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                         1.0,
                         selectedUniExamType,
                         note: noteText,
+                        isIdoneita: isIdoneita,
                       );
                     } else {
                       success = await repo.editGrade({
@@ -289,6 +290,7 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                         'grade_weight': 1.0,
                         'type': selectedUniExamType,
                         'note': noteText,
+                        'is_idoneita': isIdoneita ? 1 : 0,
                       });
                     }
 
@@ -1141,6 +1143,32 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                             ),
                           ),
                         ],
+                        if (_grades.length > 1) ...[
+                          const SizedBox(height: 16),
+                          Container(
+                            padding: const EdgeInsets.all(12),
+                            decoration: BoxDecoration(
+                              color: colorScheme.errorContainer.withValues(alpha: 0.45),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            child: Row(
+                              children: [
+                                Icon(Icons.warning_amber_rounded, color: colorScheme.error),
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: Text(
+                                    'Trovati ${_grades.length} voti legacy per questo esame.',
+                                    style: theme.textTheme.bodySmall,
+                                  ),
+                                ),
+                                TextButton(
+                                  onPressed: _showReconcileDuplicatesDialog,
+                                  child: const Text('Riconcilia'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
@@ -1149,6 +1177,83 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Future<void> _showReconcileDuplicatesDialog() async {
+    if (_grades.length <= 1) return;
+    int? selectedId = _grades.first.id;
+    await showDialog(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => AlertDialog(
+          title: const Text('Riconcilia voti duplicati'),
+          content: SizedBox(
+            width: double.maxFinite,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Seleziona l\'unico voto da conservare per questo insegnamento. Gli altri record legacy verranno rimossi:',
+                  ),
+                  const SizedBox(height: 8),
+                  ..._grades.map((g) {
+                    final label = g.isIdoneita
+                        ? 'Idoneità'
+                        : g.isLode
+                            ? '30 e Lode'
+                            : g.grade.toStringAsFixed(0);
+                    return ListTile(
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      leading: Icon(
+                        selectedId == g.id
+                            ? Icons.radio_button_checked
+                            : Icons.radio_button_unchecked,
+                        color: selectedId == g.id
+                            ? Theme.of(context).colorScheme.primary
+                            : null,
+                      ),
+                      title: Text('$label (${formatIntDateToDisplay(g.date)})'),
+                      subtitle: Text(
+                        '${g.type}${g.note != null && g.note!.isNotEmpty ? ' • ${g.note}' : ''}',
+                      ),
+                      onTap: () => setDialogState(() => selectedId = g.id),
+                    );
+                  }),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: const Text('Annulla'),
+            ),
+            FilledButton(
+              onPressed: selectedId == null
+                  ? null
+                  : () async {
+                      final ok = await context
+                          .read<GradesRepository>()
+                          .reconcileUniversityDuplicateGrades(
+                            widget.subjectName,
+                            selectedId!,
+                          );
+                      if (!dialogContext.mounted) return;
+                      Navigator.pop(dialogContext);
+                      if (ok) {
+                        _loadSubjectData();
+                        await WidgetService.updateNextExamWidget();
+                      }
+                    },
+              child: const Text('Conserva selezionato'),
+            ),
+          ],
+        ),
       ),
     );
   }

@@ -255,9 +255,14 @@ class _SettingsPageState extends State<SettingsPage> {
                 ),
                 FilledButton(
                   onPressed: () async {
-                    if (selectedStart != null &&
-                        selectedEnd != null &&
-                        selectedStart!.isAfter(selectedEnd!)) {
+                    if (selectedStart == null || selectedEnd == null) {
+                      setState(() {
+                        errorText =
+                            'Seleziona sia la data di inizio che la data di fine.';
+                      });
+                      return;
+                    }
+                    if (selectedStart!.isAfter(selectedEnd!)) {
                       setState(() {
                         errorText =
                             'La data di inizio non può essere successiva alla data di fine.';
@@ -265,19 +270,15 @@ class _SettingsPageState extends State<SettingsPage> {
                       return;
                     }
 
-                    final int? startInt = selectedStart != null
-                        ? int.parse(_saveFormat.format(selectedStart!))
-                        : null;
-                    final int? endInt = selectedEnd != null
-                        ? int.parse(_saveFormat.format(selectedEnd!))
-                        : null;
+                    final int startInt = int.parse(_saveFormat.format(selectedStart!));
+                    final int endInt = int.parse(_saveFormat.format(selectedEnd!));
 
                     final result = await context.read<GradesRepository>().setPeriod(
                         periodName.contains('Primo') || periodName.contains('1°')
                             ? 'first_period'
                             : 'second_period',
-                        startInt!,
-                        endInt!);
+                        startInt,
+                        endInt);
 
                     if (result == 'invalid dates') {
                       setState(() {

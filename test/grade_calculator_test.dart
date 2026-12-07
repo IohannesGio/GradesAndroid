@@ -141,5 +141,37 @@ void main() {
       expect(chrono.length, 1);
       expect(chrono.first.id, 2);
     });
+
+    test('selects older valid grade when newer legacy record is invalid (<18 or >30)', () {
+      final subjects = [
+        Subject(subjectName: 'FISICA', cfu: 9),
+      ];
+      final mixedGrades = [
+        Grade(id: 1, subjectName: 'FISICA', grade: 25, date: 20260110, weight: 1, type: 'scritto'),
+        Grade(id: 2, subjectName: 'FISICA', grade: 17, date: 20260115, weight: 1, type: 'scritto'),
+      ];
+      final gradesBySubject = {'FISICA': mixedGrades};
+
+      final selected = GradeCalculator.selectSingleUniversityGrade(mixedGrades);
+      expect(selected, isNotNull);
+      expect(selected!.id, 1);
+      expect(selected.grade, 25);
+
+      expect(
+        GradeCalculator.calculateUniversityWeightedAverage(subjects, gradesBySubject),
+        closeTo(25.0, 0.001),
+      );
+      expect(
+        GradeCalculator.calculateUniversityArithmeticAverage(mixedGrades),
+        closeTo(25.0, 0.001),
+      );
+      expect(
+        GradeCalculator.calculateAcquiredCfu(subjects, gradesBySubject),
+        9,
+      );
+
+      final avgByType = GradeCalculator.calculateUniversityAveragesByType(mixedGrades);
+      expect(avgByType['scritto'], closeTo(25.0, 0.001));
+    });
   });
 }

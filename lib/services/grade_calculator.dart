@@ -44,12 +44,14 @@ class GradeCalculator {
     return sum / weightSum;
   }
 
-  /// Restituisce l'unico voto valido per un insegnamento universitario
-  /// (in presenza di più record legacy, seleziona il più recente per data/id).
+  /// Restituisce l'unico voto valido per un insegnamento universitario:
+  /// filtra prima i voti validi (`18..30` o `Idoneità`) e seleziona il più recente per data/id.
+  /// Se tutti i record presenti sono invalidi, restituisce `null`.
   static Grade? selectSingleUniversityGrade(List<Grade> grades) {
-    if (grades.isEmpty) return null;
-    Grade best = grades.first;
-    for (final g in grades.skip(1)) {
+    final validGrades = grades.where(isValidUniversityGrade).toList();
+    if (validGrades.isEmpty) return null;
+    Grade best = validGrades.first;
+    for (final g in validGrades.skip(1)) {
       if (g.date > best.date ||
           (g.date == best.date && (g.id ?? 0) > (best.id ?? 0))) {
         best = g;
@@ -259,6 +261,40 @@ class GradeCalculator {
       return (a.id ?? 0).compareTo(b.id ?? 0);
     });
     return validGrades;
+  }
+
+  /// Computes weighted averages grouped by grade `type` for university mode,
+  /// selecting at most one valid numeric grade (`18..30`) per subject.
+  static Map<String, double> calculateUniversityAveragesByType(
+    Iterable<Grade> grades, {
+    double lodeNumericValue = 30.0,
+  }) {
+    final Map<String, List<Grade>> bySubject = {};
+    for (final g in grades) {
+      bySubject.putIfAbsent(g.subjectName.toUpperCase(), () => []).add(g);
+    }
+
+    final Map<String, double> typeSum = {};
+    final Map<String, double> typeWeightSum = {};
+
+    for (final subjectGrades in bySubject.values) {
+      final g = selectSingleUniversityGrade(subjectGrades);
+      if (g == null || !isValidUniversityNumericGrade(g)) continue;
+      final normType = g.type.trim();
+      if (normType.isEmpty) continue;
+      final gradeVal = g.isLode ? lodeNumericValue : g.grade;
+      typeSum[normType] = (typeSum[normType] ?? 0.0) + (gradeVal * g.weight);
+      typeWeightSum[normType] = (typeWeightSum[normType] ?? 0.0) + g.weight;
+    }
+
+    final Map<String, double> averages = {};
+    for (final type in typeSum.keys) {
+      final wSum = typeWeightSum[type] ?? 0.0;
+      if (wSum > 0) {
+        averages[type] = typeSum[type]! / wSum;
+      }
+    }
+    return averages;
   }
 
   /// Calculates the grade required on the next school assessment of [nextWeight]

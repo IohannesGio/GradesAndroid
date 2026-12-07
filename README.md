@@ -20,8 +20,7 @@
 
 ### Modalità Università
 - 🎓 Gestione CFU, stato degli esami (`pianificato`, `sostenuto`, `verbalizzato`) e date d'appello
-- ⚖️ Calcolo della media ponderata per CFU, media aritmetica, CFU acquisiti e proiezione voto di laurea
-- 🔮 **Simulatore del voto di laurea** con esami ipotetici, punti tesi e media necessaria nei CFU residui
+- ⚖️ Calcolo della media ponderata per CFU, media aritmetica, CFU acquisiti e proiezione base di laurea
 - 🏅 Supporto configurabile per **30 e Lode** e gestione delle **Idoneità**
 - 📥 Importazione assistita del piano di studi dai principali portali universitari italiani (Esse3, Cineca, Sapienza, Gomp, Polimi, PoliTo, UniBo, UniPd, ecc.)
 
@@ -42,7 +41,7 @@ I dati di Scuola e Università sono salvati in due database SQLite indipendenti 
 
 ### Fase 1 — Stabilizzazione
 - ✅ Migrazione legacy sicura e migrazioni SQLite versionate e verificabili
-- ✅ Test unitari per calcoli (`GradeCalculator`), migrazioni, integrità e backup/ripristino
+- ✅ Test unitari per calcoli (`GradeCalculator`), parser universitario, idoneità ed esportazione PDF
 - ✅ Unicità del voto per insegnamento universitario e pulizia completa di entrambi i database (`clearAllData()`)
 
 ### Fase 2 — Consolidamento architetturale
@@ -52,7 +51,7 @@ I dati di Scuola e Università sono salvati in due database SQLite indipendenti 
 
 ### Fase 3 — Funzionalità generaliste
 - ✅ Esportazione PDF (`PdfExportService`)
-- ✅ Simulatore del voto di laurea e calcolo voto obiettivo per materia (Scuola)
+- ✅ Calcolo voto obiettivo per materia (Scuola)
 - ✅ Gestione appelli/sessioni universitarie, diario/calendario migliorato e layout responsive multipiattaforma (`NavigationRail` su tablet/desktop)
 
 ### Fase 4 — Sincronizzazione cloud (futura)

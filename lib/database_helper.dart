@@ -65,6 +65,7 @@ class Grade {
   final double weight;
   final String type;
   final String? note;
+  final bool _isIdoneita;
 
   Grade({
     this.id,
@@ -74,7 +75,8 @@ class Grade {
     required this.weight,
     required this.type,
     this.note,
-  });
+    bool isIdoneita = false,
+  }) : _isIdoneita = isIdoneita;
 
   Map<String, dynamic> toMap() {
     return {
@@ -85,10 +87,14 @@ class Grade {
       'weight': weight,
       'type': type,
       'note': note,
+      'is_idoneita': isIdoneita ? 1 : 0,
     };
   }
 
   factory Grade.fromMap(Map<String, dynamic> map) {
+    final rawIdoneita = map['is_idoneita'];
+    final bool isIdoneitaCol =
+        rawIdoneita == 1 || rawIdoneita == true;
     return Grade(
       id: map['id'] as int?,
       subjectName: map['subject_name'] as String,
@@ -97,6 +103,7 @@ class Grade {
       weight: map['weight'] as double,
       type: map['type'] as String,
       note: map['note'] as String?,
+      isIdoneita: isIdoneitaCol,
     );
   }
 
@@ -113,13 +120,14 @@ class Grade {
     return DateTime(1970);
   }
 
-  /// Indica se il voto è una semplice Idoneità / Approvato (senza voto numerico)
+  /// Indica se il voto è una semplice Idoneità / Approvato (senza voto numerico).
+  /// Usa il flag strutturato [_isIdoneita] (colonna `is_idoneita`) con fallback legacy sulla nota.
   bool get isIdoneita {
+    if (_isIdoneita) return true;
     final lowerNote = note?.toLowerCase() ?? '';
     return lowerNote.contains('idoneit') ||
         lowerNote.contains('idoneita') ||
-        lowerNote.contains('approvato') ||
-        lowerNote.contains('pass');
+        lowerNote.contains('approvato');
   }
 
   /// Indica se il voto è "30 e Lode" — la nota è salvata come '30L' o '30L - ...' 
@@ -284,7 +292,7 @@ class DatabaseHelper {
   static const String _universityDbName = "grades_university.sqlite3";
   static const String _legacyDbName = "grades.sqlite3";
   static const String legacyMigrationPrefKey = 'legacy_db_migrated_v1';
-  static const int currentSchemaVersion = 6;
+  static const int currentSchemaVersion = 7;
 
   @visibleForTesting
   static Future<Directory> Function()? documentsDirectoryProvider;
@@ -545,6 +553,22 @@ class DatabaseHelper {
     ''');
   }
 
+  Future<void> _migrateV6ToV7(DatabaseExecutor db) async {
+    final gradeCols = await db.rawQuery('PRAGMA table_info(grades)');
+    final hasIsIdoneita = gradeCols.any((col) => col['name'] == 'is_idoneita');
+    if (!hasIsIdoneita) {
+      await db.execute(
+        'ALTER TABLE grades ADD COLUMN is_idoneita INTEGER NOT NULL DEFAULT 0',
+      );
+      await db.execute('''
+        UPDATE grades
+        SET is_idoneita = 1
+        WHERE LOWER(COALESCE(note, '')) LIKE '%idoneit%'
+           OR LOWER(COALESCE(note, '')) LIKE '%approvato%'
+      ''');
+    }
+  }
+
   /// Verifica che tutte le tabelle e colonne richieste dallo schema corrente siano presenti
   /// e che l'integrità del database SQLite sia valida.
   @visibleForTesting
@@ -575,7 +599,7 @@ class DatabaseHelper {
 
     const requiredColumns = <String, List<String>>{
       'subject_list': ['id', 'subject', 'objective', 'cfu', 'status', 'exam_date'],
-      'grades': ['id', 'subject_name', 'grade', 'date', 'weight', 'type', 'note'],
+      'grades': ['id', 'subject_name', 'grade', 'date', 'weight', 'type', 'note', 'is_idoneita'],
       'settings': ['id', 'primary_colour'],
       'periods': ['name', 'start_date', 'end_date'],
       'timetable': ['id', 'subject_name', 'day_of_week', 'start_time', 'end_time', 'room', 'teacher'],
@@ -624,7 +648,8 @@ class DatabaseHelper {
         date INTEGER,
         weight REAL,
         type TEXT,
-        note TEXT
+        note TEXT,
+        is_idoneita INTEGER NOT NULL DEFAULT 0
       )
     ''');
     await db.execute('''
@@ -676,6 +701,7 @@ class DatabaseHelper {
     // Gestisce eventuali database importati con user_version == 0 ma tabelle preesistenti.
     await _migrateV4ToV5(db);
     await _migrateV5ToV6(db);
+    await _migrateV6ToV7(db);
     await verifySchema(db);
   }
 
@@ -694,6 +720,9 @@ class DatabaseHelper {
     }
     if (oldVersion < 6) {
       await _migrateV5ToV6(db);
+    }
+    if (oldVersion < 7) {
+      await _migrateV6ToV7(db);
     }
     await verifySchema(db);
   }
@@ -1810,6 +1839,12 @@ class DatabaseHelper {
   Future<bool> editGrade(Map<String, dynamic> data) async {
     final db = await database;
     try {
+      final rawIdoneita = data['is_idoneita'];
+      final int? isIdoneitaInt = rawIdoneita == null
+          ? null
+          : (rawIdoneita == true || rawIdoneita == 1)
+              ? 1
+              : 0;
       final values = {
         'subject_name': (data['subject'] as String?)?.toUpperCase(),
         'grade': data['grade'],
@@ -1817,6 +1852,7 @@ class DatabaseHelper {
         'weight': data['grade_weight'],
         'type': data['type'],
         'note': data['note'],
+        'is_idoneita': isIdoneitaInt,
       };
       values.removeWhere((key, value) => value == null);
 
@@ -1850,6 +1886,9 @@ class DatabaseHelper {
             note: values.containsKey('note')
                 ? values['note'] as String?
                 : existing.note,
+            isIdoneita: values.containsKey('is_idoneita')
+                ? values['is_idoneita'] == 1
+                : existing.isIdoneita,
           );
           if (!GradeCalculator.isValidUniversityGrade(merged)) {
             print('Errore in editGrade: voto universitario fuori intervallo (18-30 o Idoneità).');
@@ -2368,7 +2407,7 @@ class DatabaseHelper {
 
   Future<bool> addGrade(
       String subjectName, double grade, int date, double weight, String type,
-      {String? note}) async {
+      {String? note, bool isIdoneita = false}) async {
     final db = await database;
     final subjectUpper = subjectName.toUpperCase();
     try {
@@ -2393,7 +2432,8 @@ class DatabaseHelper {
           date: date,
           weight: weight,
           type: type,
-          note: note);
+          note: note,
+          isIdoneita: isIdoneita);
 
       if (isUni) {
         if (!GradeCalculator.isValidUniversityGrade(gradeObj)) {
@@ -2458,6 +2498,38 @@ class DatabaseHelper {
     return result;
   }
 
+  /// Mantiene solo il voto [keepGradeId] per un insegnamento universitario, rimuovendo eventuali duplicati legacy.
+  Future<bool> reconcileUniversityDuplicateGrades(
+    String subjectName,
+    int keepGradeId,
+  ) async {
+    final db = await database;
+    final subjectUpper = subjectName.toUpperCase();
+    try {
+      await db.transaction((txn) async {
+        final target = await txn.query(
+          'grades',
+          columns: ['id'],
+          where: 'id = ? AND subject_name = ?',
+          whereArgs: [keepGradeId, subjectUpper],
+          limit: 1,
+        );
+        if (target.isEmpty) {
+          throw StateError('Voto selezionato non trovato per $subjectUpper');
+        }
+        await txn.delete(
+          'grades',
+          where: 'subject_name = ? AND id != ?',
+          whereArgs: [subjectUpper, keepGradeId],
+        );
+      });
+      return true;
+    } catch (e) {
+      print('Errore in reconcileUniversityDuplicateGrades: $e');
+      return false;
+    }
+  }
+
   /// Rimuove eventuali record orfani (voti o lezioni associati a materie non presenti in subject_list).
   Future<int> cleanOrphanRecords() async {
     final db = await database;
@@ -2512,17 +2584,27 @@ class DatabaseHelper {
   Future<Map<String, double>> getAveragesByType(String subject, {double lodeNumericValue = 30.0}) async {
     final db = await database;
     try {
+      final prefs = await _getSharedPreferences();
+      final isUni = (prefs.getString('education_mode') ?? 'school') == 'university';
+
       final List<Map<String, dynamic>> maps = await db.query(
         'grades',
         where: 'subject_name = ?',
         whereArgs: [subject.toUpperCase()],
       );
+      final grades = maps.map((m) => Grade.fromMap(m)).toList();
+
+      if (isUni) {
+        return GradeCalculator.calculateUniversityAveragesByType(
+          grades,
+          lodeNumericValue: lodeNumericValue,
+        );
+      }
 
       Map<String, double> typeSum = {};
       Map<String, double> typeWeightSum = {};
 
-      for (var map in maps) {
-        final g = Grade.fromMap(map);
+      for (final g in grades) {
         if (g.weight > 0 && !g.isIdoneita) {
           final normType = g.type.trim();
           if (normType.isEmpty) continue;
@@ -2550,13 +2632,23 @@ class DatabaseHelper {
   Future<Map<String, double>> getOverallAveragesByType({double lodeNumericValue = 30.0}) async {
     final db = await database;
     try {
+      final prefs = await _getSharedPreferences();
+      final isUni = (prefs.getString('education_mode') ?? 'school') == 'university';
+
       final List<Map<String, dynamic>> maps = await db.query('grades');
+      final grades = maps.map((m) => Grade.fromMap(m)).toList();
+
+      if (isUni) {
+        return GradeCalculator.calculateUniversityAveragesByType(
+          grades,
+          lodeNumericValue: lodeNumericValue,
+        );
+      }
 
       Map<String, double> typeSum = {};
       Map<String, double> typeWeightSum = {};
 
-      for (var map in maps) {
-        final g = Grade.fromMap(map);
+      for (final g in grades) {
         if (g.weight > 0 && !g.isIdoneita) {
           final normType = g.type.trim();
           if (normType.isEmpty) continue;
@@ -2584,13 +2676,29 @@ class DatabaseHelper {
   Future<Map<String, int>> getGradeCountByType(String? subject) async {
     final db = await database;
     try {
+      final prefs = await _getSharedPreferences();
+      final isUni = (prefs.getString('education_mode') ?? 'school') == 'university';
+
       final List<Map<String, dynamic>> maps = subject != null
           ? await db.query('grades', where: 'subject_name = ?', whereArgs: [subject.toUpperCase()])
           : await db.query('grades');
+      final allGrades = maps.map((m) => Grade.fromMap(m)).toList();
+
+      final Iterable<Grade> targetGrades;
+      if (isUni) {
+        final Map<String, List<Grade>> bySubject = {};
+        for (final g in allGrades) {
+          bySubject.putIfAbsent(g.subjectName.toUpperCase(), () => []).add(g);
+        }
+        targetGrades = bySubject.values
+            .map(GradeCalculator.selectSingleUniversityGrade)
+            .whereType<Grade>();
+      } else {
+        targetGrades = allGrades;
+      }
 
       Map<String, int> counts = {};
-      for (var map in maps) {
-        final g = Grade.fromMap(map);
+      for (final g in targetGrades) {
         final normType = g.type.trim();
         if (normType.isNotEmpty) {
           counts[normType] = (counts[normType] ?? 0) + 1;
