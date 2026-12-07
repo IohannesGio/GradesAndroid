@@ -16,27 +16,6 @@ class SettingsPage extends StatefulWidget {
   @override
   State<SettingsPage> createState() => _SettingsPageState();
 
-  static Future<Map<String, String>?> loadPeriodsFromPreferences() async {
-    final prefs = await SharedPreferences.getInstance();
-    final firstStart = prefs.getString('first_period_start');
-    final firstEnd = prefs.getString('first_period_end');
-    final secondStart = prefs.getString('second_period_start');
-    final secondEnd = prefs.getString('second_period_end');
-
-    if (firstStart != null &&
-        firstEnd != null &&
-        secondStart != null &&
-        secondEnd != null) {
-      return {
-        'first_period_start': firstStart,
-        'first_period_end': firstEnd,
-        'second_period_start': secondStart,
-        'second_period_end': secondEnd,
-      };
-    }
-    return null;
-  }
-
   static Future<Map<String, double>> loadPassingAndMaxGrades() async {
     final prefs = await SharedPreferences.getInstance();
     final passingGrade = prefs.getDouble('passing_grade') ?? 6.0;
@@ -64,35 +43,76 @@ class _SettingsPageState extends State<SettingsPage> {
     await _loadPeriods();
   }
 
-  Future<void> _loadPeriods() async {
-    final periods = await SettingsPage.loadPeriodsFromPreferences();
-    if (periods != null && mounted) {
-      setState(() {
-        try {
-          _firstPeriodStart = DateFormat('dd-MM-yyyy').parse(periods['first_period_start']!);
-          _firstPeriodEnd = DateFormat('dd-MM-yyyy').parse(periods['first_period_end']!);
-          _secondPeriodStart = DateFormat('dd-MM-yyyy').parse(periods['second_period_start']!);
-          _secondPeriodEnd = DateFormat('dd-MM-yyyy').parse(periods['second_period_end']!);
-        } catch (e) {
-          print('Errore nel parsing delle date: $e');
-        }
-      });
+  DateTime? _parseYyyyMmDd(int? value) {
+    if (value == null) return null;
+    final s = value.toString();
+    if (s.length != 8) return null;
+    try {
+      return DateTime.parse(
+        '${s.substring(0, 4)}-${s.substring(4, 6)}-${s.substring(6, 8)}',
+      );
+    } catch (_) {
+      return null;
     }
   }
 
-  Future<void> _savePeriods() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (_firstPeriodStart != null) {
-      await prefs.setString('first_period_start', _displayFormat.format(_firstPeriodStart!));
+  Future<void> _loadPeriods() async {
+    final repo = context.read<GradesRepository>();
+    await repo.loadPeriods();
+
+    DateTime? firstStart;
+    DateTime? firstEnd;
+    DateTime? secondStart;
+    DateTime? secondEnd;
+
+    for (final p in repo.periods) {
+      if (p.name == 'first_period') {
+        firstStart = _parseYyyyMmDd(p.startDate);
+        firstEnd = _parseYyyyMmDd(p.endDate);
+      } else if (p.name == 'second_period') {
+        secondStart = _parseYyyyMmDd(p.startDate);
+        secondEnd = _parseYyyyMmDd(p.endDate);
+      }
     }
-    if (_firstPeriodEnd != null) {
-      await prefs.setString('first_period_end', _displayFormat.format(_firstPeriodEnd!));
+
+    // One-shot migration from legacy SharedPreferences if SQLite periods are empty.
+    if (firstStart == null && firstEnd == null && secondStart == null && secondEnd == null) {
+      final prefs = await SharedPreferences.getInstance();
+      final pFirstStart = prefs.getString('first_period_start');
+      final pFirstEnd = prefs.getString('first_period_end');
+      final pSecondStart = prefs.getString('second_period_start');
+      final pSecondEnd = prefs.getString('second_period_end');
+      if (pFirstStart != null && pFirstEnd != null) {
+        try {
+          firstStart = _displayFormat.parse(pFirstStart);
+          firstEnd = _displayFormat.parse(pFirstEnd);
+          await repo.setPeriod(
+            'first_period',
+            int.parse(_saveFormat.format(firstStart)),
+            int.parse(_saveFormat.format(firstEnd)),
+          );
+        } catch (_) {}
+      }
+      if (pSecondStart != null && pSecondEnd != null) {
+        try {
+          secondStart = _displayFormat.parse(pSecondStart);
+          secondEnd = _displayFormat.parse(pSecondEnd);
+          await repo.setPeriod(
+            'second_period',
+            int.parse(_saveFormat.format(secondStart)),
+            int.parse(_saveFormat.format(secondEnd)),
+          );
+        } catch (_) {}
+      }
     }
-    if (_secondPeriodStart != null) {
-      await prefs.setString('second_period_start', _displayFormat.format(_secondPeriodStart!));
-    }
-    if (_secondPeriodEnd != null) {
-      await prefs.setString('second_period_end', _displayFormat.format(_secondPeriodEnd!));
+
+    if (mounted) {
+      setState(() {
+        _firstPeriodStart = firstStart;
+        _firstPeriodEnd = firstEnd;
+        _secondPeriodStart = secondStart;
+        _secondPeriodEnd = secondEnd;
+      });
     }
   }
 
@@ -688,7 +708,6 @@ class _SettingsPageState extends State<SettingsPage> {
                           _firstPeriodStart = newStart;
                           _firstPeriodEnd = newEnd;
                         });
-                        _savePeriods();
                       },
                     );
                   },
@@ -740,7 +759,6 @@ class _SettingsPageState extends State<SettingsPage> {
                           _secondPeriodStart = newStart;
                           _secondPeriodEnd = newEnd;
                         });
-                        _savePeriods();
                       },
                     );
                   },

@@ -46,5 +46,5 @@ app.*.map.json
 devtools_options.yaml
 macos/Flutter/ephemeral/
 ios/Flutter/
-/test
+/android/app/.cxx/
 .gitignore

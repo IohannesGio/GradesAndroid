@@ -17,7 +17,7 @@ class GradesRepository extends ChangeNotifier {
   List<CalendarEvent> _events = [];
   List<Period> _periods = [];
 
-  bool _isLoading = false;
+  int _loadingCount = 0;
   String? _errorMessage;
 
   List<Subject> get subjects => List.unmodifiable(_subjects);
@@ -28,7 +28,7 @@ class GradesRepository extends ChangeNotifier {
   List<CalendarEvent> get events => List.unmodifiable(_events);
   List<Period> get periods => List.unmodifiable(_periods);
 
-  bool get isLoading => _isLoading;
+  bool get isLoading => _loadingCount > 0;
   String? get errorMessage => _errorMessage;
 
   void clearError() {
@@ -44,7 +44,7 @@ class GradesRepository extends ChangeNotifier {
     bool manageLoading = true,
   }) async {
     if (manageLoading) {
-      _isLoading = true;
+      _loadingCount++;
       _errorMessage = null;
       notifyListeners();
     } else {
@@ -60,8 +60,8 @@ class GradesRepository extends ChangeNotifier {
       }
       return fallback;
     } finally {
-      if (manageLoading) {
-        _isLoading = false;
+      if (manageLoading && _loadingCount > 0) {
+        _loadingCount--;
       }
       notifyListeners();
     }

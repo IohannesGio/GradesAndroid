@@ -1825,12 +1825,45 @@ class DatabaseHelper {
         return false;
       }
 
-      final count = await db.update(
-        'grades',
-        values,
-        where: 'id = ?',
-        whereArgs: [data['grade_id']],
-      );
+      final count = await db.transaction((txn) async {
+        final existingRows = await txn.query(
+          'grades',
+          where: 'id = ?',
+          whereArgs: [data['grade_id']],
+          limit: 1,
+        );
+        if (existingRows.isEmpty) return 0;
+
+        final existing = Grade.fromMap(existingRows.first);
+        final prefs = await _getSharedPreferences();
+        final isUni =
+            (prefs.getString('education_mode') ?? 'school') == 'university';
+
+        if (isUni) {
+          final merged = Grade(
+            id: existing.id,
+            subjectName: (values['subject_name'] as String?) ?? existing.subjectName,
+            grade: (values['grade'] as num?)?.toDouble() ?? existing.grade,
+            date: (values['date'] as int?) ?? existing.date,
+            weight: (values['weight'] as num?)?.toDouble() ?? existing.weight,
+            type: (values['type'] as String?) ?? existing.type,
+            note: values.containsKey('note')
+                ? values['note'] as String?
+                : existing.note,
+          );
+          if (!GradeCalculator.isValidUniversityGrade(merged)) {
+            print('Errore in editGrade: voto universitario fuori intervallo (18-30 o Idoneità).');
+            return -1;
+          }
+        }
+
+        return txn.update(
+          'grades',
+          values,
+          where: 'id = ?',
+          whereArgs: [data['grade_id']],
+        );
+      });
       return count > 0;
     } catch (e) {
       print('Errore in editGrade: $e');
@@ -2320,31 +2353,16 @@ class DatabaseHelper {
   /// Restituisce la distribuzione dei voti da 18 a 30L per l'Università
   Future<Map<String, int>> getUniversityGradeDistribution() async {
     final db = await database;
-    Map<String, int> distribution = {
-      for (var i = 18; i <= 30; i++) '$i': 0,
-      '30L': 0,
-    };
-
     try {
       final List<Map<String, dynamic>> maps = await db.query('grades');
-      for (var map in maps) {
-        final grade = Grade.fromMap(map);
-        // Le Idoneità NON sono voti numerici e vengono escluse dal grafico di distribuzione voti
-        if (!grade.isIdoneita && grade.grade >= 18) {
-          if (grade.isLode) {
-            distribution['30L'] = (distribution['30L'] ?? 0) + 1;
-          } else {
-            final key = grade.grade.floor().toString();
-            if (distribution.containsKey(key)) {
-              distribution[key] = (distribution[key] ?? 0) + 1;
-            }
-          }
-        }
-      }
-      return distribution;
+      final grades = maps.map((map) => Grade.fromMap(map)).toList();
+      return GradeCalculator.calculateUniversityGradeDistribution(grades);
     } catch (e) {
       print('Errore in getUniversityGradeDistribution: $e');
-      return distribution;
+      return {
+        for (var i = 18; i <= 30; i++) '$i': 0,
+        '30L': 0,
+      };
     }
   }
 
@@ -2378,6 +2396,10 @@ class DatabaseHelper {
           note: note);
 
       if (isUni) {
+        if (!GradeCalculator.isValidUniversityGrade(gradeObj)) {
+          print('Errore in addGrade: voto universitario non valido (${gradeObj.grade}).');
+          return false;
+        }
         // Modalità università: un solo voto valido per insegnamento (il nuovo sostituisce il precedente).
         await db.transaction((txn) async {
           final existingGrades = await txn.query(
@@ -2892,7 +2914,7 @@ class DatabaseHelper {
       if (secondPeriod.startDate != null && secondPeriod.endDate != null) {
         return secondPeriod;
       } else if (firstPeriod.startDate != null && firstPeriod.endDate != null) {
-        return secondPeriod;
+        return firstPeriod;
       }
 
       return null;
@@ -2920,9 +2942,20 @@ class DatabaseHelper {
         await archiveFolder.create(recursive: true);
       }
       final backupPath = join(archiveFolder.path, backupName);
+      await db.rawQuery('PRAGMA wal_checkpoint(TRUNCATE)');
       await File(currentDbPath).copy(backupPath);
 
-      // 2. Cancella i dati dell'anno corrente
+      try {
+        await _validateBackupFile(backupPath);
+      } catch (validationError) {
+        final failedBackup = File(backupPath);
+        if (await failedBackup.exists()) {
+          await failedBackup.delete();
+        }
+        rethrow;
+      }
+
+      // 2. Cancella i dati dell'anno corrente solo dopo verifica integrità backup
       await db.transaction((txn) async {
         await txn.delete('grades');
         await txn.delete('timetable');

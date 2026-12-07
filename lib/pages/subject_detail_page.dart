@@ -11,7 +11,6 @@ import '../services/grade_calculator.dart';
 import '../services/widget_service.dart';
 import '../utils/date_utils.dart';
 import '../utils/grade_colors.dart';
-import 'settings_page.dart';
 
 class SubjectDetailPage extends StatefulWidget {
   final String subjectName;
@@ -69,17 +68,12 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
     int? firstPeriodStart;
     int? firstPeriodEnd;
 
-    final periods = await SettingsPage.loadPeriodsFromPreferences();
-    if (periods != null &&
-        periods.containsKey('first_period_start') &&
-        periods.containsKey('first_period_end')) {
-      try {
-        final DateTime startDateTime = DateFormat('dd-MM-yyyy').parse(periods['first_period_start']!);
-        firstPeriodStart = int.parse(DateFormat('yyyyMMdd').format(startDateTime));
-        final DateTime endDateTime = DateFormat('dd-MM-yyyy').parse(periods['first_period_end']!);
-        firstPeriodEnd = int.parse(DateFormat('yyyyMMdd').format(endDateTime));
-      } catch (e) {
-        print('Errore nel parsing delle date: $e');
+    await repo.loadPeriods();
+    for (final p in repo.periods) {
+      if (p.name == 'first_period') {
+        firstPeriodStart = p.startDate;
+        firstPeriodEnd = p.endDate;
+        break;
       }
     }
 
@@ -120,9 +114,9 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
 
   /// Dialogo per la registrazione del Voto Esame Universitario (singolo)
   void _showUniExamGradeDialog({Grade? existing}) {
-    double gradeVal = existing != null ? existing.grade : 28.0;
-    bool isLode = existing?.note?.contains('30L') ?? false;
-    bool isIdoneita = existing?.note?.contains('Idoneità') ?? false;
+    double gradeVal = existing != null ? existing.grade.clamp(18.0, 30.0) : 28.0;
+    bool isLode = existing?.isLode ?? false;
+    bool isIdoneita = existing?.isIdoneita ?? false;
     String selectedUniExamType = existing?.type ?? 'scritto + orale';
     final validTypes = ['orale', 'scritto', 'scritto + orale', 'pratico', 'altro'];
     if (!validTypes.contains(selectedUniExamType.toLowerCase())) {
@@ -276,8 +270,9 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                     final double finalGrade = isIdoneita ? 30.0 : gradeVal;
 
                     final repo = context.read<GradesRepository>();
+                    final bool success;
                     if (existing == null) {
-                      await repo.addGrade(
+                      success = await repo.addGrade(
                         widget.subjectName,
                         finalGrade,
                         dateForSaving,
@@ -286,7 +281,7 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                         note: noteText,
                       );
                     } else {
-                      await repo.editGrade({
+                      success = await repo.editGrade({
                         'grade_id': existing.id,
                         'subject': widget.subjectName,
                         'grade': finalGrade,
@@ -297,7 +292,16 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                       });
                     }
 
-                    if (context.mounted) Navigator.pop(context, true);
+                    if (!context.mounted) return;
+                    if (success) {
+                      Navigator.pop(context, true);
+                    } else {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        const SnackBar(
+                          content: Text('Impossibile salvare il voto: verifica i dati inseriti.'),
+                        ),
+                      );
+                    }
                   },
                   icon: const Icon(Icons.check),
                   label: const Text('Salva Voto'),
@@ -430,12 +434,13 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
 
                     if (!hasError) {
                       final repo = context.read<GradesRepository>();
+                      final bool success;
                       if (existing == null) {
-                        await repo.addGrade(
+                        success = await repo.addGrade(
                             widget.subjectName, grade!, dateForSaving!, weight!, _selectedType,
                             note: noteController.text);
                       } else {
-                        await repo.editGrade({
+                        success = await repo.editGrade({
                           'grade_id': existing.id,
                           'subject': widget.subjectName,
                           'grade': grade!,
@@ -445,7 +450,16 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                           'note': noteController.text
                         });
                       }
-                      if (context.mounted) Navigator.pop(context, true);
+                      if (!context.mounted) return;
+                      if (success) {
+                        Navigator.pop(context, true);
+                      } else {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Impossibile salvare il voto.'),
+                          ),
+                        );
+                      }
                     }
                   },
                   child: const Text('Salva'),

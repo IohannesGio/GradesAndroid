@@ -3,9 +3,9 @@ import 'dart:math';
 import 'package:flutter/material.dart';
 import 'package:fl_chart/fl_chart.dart';
 import 'package:provider/provider.dart';
-import '../database_helper.dart';
 import '../providers/education_mode_provider.dart';
 import '../repository/grades_repository.dart';
+import '../services/grade_calculator.dart';
 import '../utils/grade_colors.dart';
 import 'settings_page.dart';
 
@@ -118,27 +118,20 @@ class _StatisticsPageState extends State<StatisticsPage>
       double runningArithmeticSum = 0;
       int examIndex = 0;
 
-      for (final g in allGrades) {
-        if (!g.isIdoneita && g.grade >= 18) {
-          final cfu = subjectCfuMap[g.subjectName.toUpperCase()] ?? 6;
-          if (cfu <= 0) continue;
-          final val = g.isLode ? lodeVal : g.grade;
-          runningWeightedSum += val * cfu;
-          runningWeight += cfu;
-          runningArithmeticSum += val;
-          examIndex++;
-          weightedSpots.add(
-              FlSpot(examIndex.toDouble(), runningWeightedSum / runningWeight));
-          arithmeticSpots.add(
-              FlSpot(examIndex.toDouble(), runningArithmeticSum / examIndex));
-        }
-      }
-
-      final Map<String, List<Grade>> gradesBySubject = {};
-      for (final g in allGrades) {
-        gradesBySubject
-            .putIfAbsent(g.subjectName.toUpperCase(), () => [])
-            .add(g);
+      final uniqueValidGrades =
+          GradeCalculator.selectChronologicalUniversityNumericGrades(allGrades);
+      for (final g in uniqueValidGrades) {
+        final cfu = subjectCfuMap[g.subjectName.toUpperCase()] ?? 6;
+        if (cfu <= 0) continue;
+        final val = g.isLode ? lodeVal : g.grade;
+        runningWeightedSum += val * cfu;
+        runningWeight += cfu;
+        runningArithmeticSum += val;
+        examIndex++;
+        weightedSpots.add(
+            FlSpot(examIndex.toDouble(), runningWeightedSum / runningWeight));
+        arithmeticSpots.add(
+            FlSpot(examIndex.toDouble(), runningArithmeticSum / examIndex));
       }
 
       if (mounted) {

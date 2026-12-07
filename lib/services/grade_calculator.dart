@@ -1,36 +1,24 @@
 import '../database_helper.dart';
 
-class SimulatedExam {
-  final String name;
-  final int cfu;
-  final double grade;
-  final bool isLode;
-
-  const SimulatedExam({
-    required this.name,
-    required this.cfu,
-    required this.grade,
-    this.isLode = false,
-  });
-}
-
-class DegreeSimulationResult {
-  final double? simulatedWeightedAverage;
-  final double? simulatedDegreeBase;
-  final double? simulatedDegreeTotal;
-  final int totalCfuEvaluated;
-
-  const DegreeSimulationResult({
-    required this.simulatedWeightedAverage,
-    required this.simulatedDegreeBase,
-    required this.simulatedDegreeTotal,
-    required this.totalCfuEvaluated,
-  });
-}
-
 /// Pure calculation helpers for school and university averages, CFU, and degree forecasts.
 class GradeCalculator {
   const GradeCalculator._();
+
+  static const double minUniversityGrade = 18.0;
+  static const double maxUniversityGrade = 30.0;
+
+  /// Returns `true` when [g] is a valid numeric university grade (`18 <= grade <= 30`, `weight > 0`, not `Idoneità`).
+  static bool isValidUniversityNumericGrade(Grade g) {
+    return !g.isIdoneita &&
+        g.weight > 0 &&
+        g.grade >= minUniversityGrade &&
+        g.grade <= maxUniversityGrade;
+  }
+
+  /// Returns `true` when [g] is either an `Idoneità` or a valid numeric university grade (`18..30`).
+  static bool isValidUniversityGrade(Grade g) {
+    return g.isIdoneita || isValidUniversityNumericGrade(g);
+  }
 
   /// Computes the weighted average for a single subject's grades.
   ///
@@ -87,7 +75,7 @@ class GradeCalculator {
           gradesBySubject[s.subjectName.toUpperCase()] ??
           const <Grade>[];
       final singleGrade = selectSingleUniversityGrade(grades);
-      if (singleGrade == null || singleGrade.isIdoneita || singleGrade.weight <= 0) {
+      if (singleGrade == null || !isValidUniversityNumericGrade(singleGrade)) {
         continue;
       }
 
@@ -119,7 +107,7 @@ class GradeCalculator {
 
     for (final subjectGrades in bySubject.values) {
       final g = selectSingleUniversityGrade(subjectGrades);
-      if (g != null && g.weight > 0 && !g.isIdoneita && g.grade >= 18) {
+      if (g != null && isValidUniversityNumericGrade(g)) {
         final val = g.isLode ? lodeNumericValue : g.grade;
         totalSum += val;
         count++;
@@ -141,7 +129,7 @@ class GradeCalculator {
           gradesBySubject[s.subjectName.toUpperCase()] ??
           const <Grade>[];
       final singleGrade = selectSingleUniversityGrade(grades);
-      if (singleGrade != null && (singleGrade.isIdoneita || singleGrade.grade >= 18)) {
+      if (singleGrade != null && isValidUniversityGrade(singleGrade)) {
         acquiredCfu += s.cfu;
       }
     }
@@ -175,7 +163,7 @@ class GradeCalculator {
       int lodeCount = 0;
       for (final subjectGrades in bySubject.values) {
         final g = selectSingleUniversityGrade(subjectGrades);
-        if (g != null && g.isLode && !g.isIdoneita) {
+        if (g != null && isValidUniversityNumericGrade(g) && g.isLode) {
           lodeCount++;
         }
       }
@@ -218,85 +206,59 @@ class GradeCalculator {
     return sum / count;
   }
 
-  /// Simulates the university weighted average and degree grade including hypothetical [simulatedExams]
-  /// and optional [thesisPoints].
-  static DegreeSimulationResult simulateDegreeForecast({
-    required List<Subject> subjects,
-    required Map<String, List<Grade>> gradesBySubject,
-    List<SimulatedExam> simulatedExams = const [],
-    double lodeNumericValue = 30.0,
-    double lodeDegreeBonus = 0.0,
-    double thesisPoints = 0.0,
-  }) {
-    double totalWeightedSum = 0.0;
-    int totalCfuEvaluated = 0;
-    int lodeCount = 0;
+  /// Computes the university grade distribution (`18`..`30` and `30L`),
+  /// selecting at most one valid numeric grade per subject and excluding `Idoneità`.
+  static Map<String, int> calculateUniversityGradeDistribution(
+    Iterable<Grade> grades,
+  ) {
+    final distribution = <String, int>{
+      for (var i = 18; i <= 30; i++) '$i': 0,
+      '30L': 0,
+    };
 
-    for (final s in subjects) {
-      final grades = gradesBySubject[s.subjectName] ??
-          gradesBySubject[s.subjectName.toUpperCase()] ??
-          const <Grade>[];
-      final singleGrade = selectSingleUniversityGrade(grades);
-      if (singleGrade == null || singleGrade.isIdoneita || singleGrade.weight <= 0) {
-        continue;
-      }
-      final gradeValue =
-          singleGrade.isLode ? lodeNumericValue : singleGrade.grade;
-      if (s.cfu > 0) {
-        totalWeightedSum += gradeValue * s.cfu;
-        totalCfuEvaluated += s.cfu;
-      }
-      if (singleGrade.isLode) {
-        lodeCount++;
-      }
+    final Map<String, List<Grade>> bySubject = {};
+    for (final g in grades) {
+      bySubject.putIfAbsent(g.subjectName.toUpperCase(), () => []).add(g);
     }
 
-    for (final sim in simulatedExams) {
-      if (sim.cfu <= 0) continue;
-      final val = sim.isLode ? lodeNumericValue : sim.grade;
-      totalWeightedSum += val * sim.cfu;
-      totalCfuEvaluated += sim.cfu;
-      if (sim.isLode) {
-        lodeCount++;
+    for (final subjectGrades in bySubject.values) {
+      final g = selectSingleUniversityGrade(subjectGrades);
+      if (g == null || !isValidUniversityNumericGrade(g)) continue;
+      if (g.isLode) {
+        distribution['30L'] = (distribution['30L'] ?? 0) + 1;
+      } else {
+        final key = g.grade.floor().toString();
+        if (distribution.containsKey(key)) {
+          distribution[key] = (distribution[key] ?? 0) + 1;
+        }
       }
     }
-
-    if (totalCfuEvaluated == 0) {
-      return const DegreeSimulationResult(
-        simulatedWeightedAverage: null,
-        simulatedDegreeBase: null,
-        simulatedDegreeTotal: null,
-        totalCfuEvaluated: 0,
-      );
-    }
-
-    final simulatedAvg = totalWeightedSum / totalCfuEvaluated;
-    double degreeBase = (simulatedAvg * 110) / 30;
-    if (lodeDegreeBonus > 0) {
-      degreeBase += lodeCount * lodeDegreeBonus;
-    }
-
-    return DegreeSimulationResult(
-      simulatedWeightedAverage: simulatedAvg,
-      simulatedDegreeBase: degreeBase,
-      simulatedDegreeTotal: degreeBase + thesisPoints,
-      totalCfuEvaluated: totalCfuEvaluated,
-    );
+    return distribution;
   }
 
-  /// Calculates the required average across [remainingCfu] to reach [targetAverage].
-  /// Returns `null` if [remainingCfu] <= 0.
-  static double? calculateRequiredAverageForTarget({
-    required double currentWeightedAverage,
-    required int currentEvaluatedCfu,
-    required int remainingCfu,
-    required double targetAverage,
-  }) {
-    if (remainingCfu <= 0) return null;
-    if (currentEvaluatedCfu <= 0) return targetAverage;
-    final totalCfu = currentEvaluatedCfu + remainingCfu;
-    return ((targetAverage * totalCfu) - (currentWeightedAverage * currentEvaluatedCfu)) /
-        remainingCfu;
+  /// Returns chronologically ordered unique valid numeric university grades (one per subject).
+  static List<Grade> selectChronologicalUniversityNumericGrades(
+    Iterable<Grade> allGrades,
+  ) {
+    final Map<String, List<Grade>> bySubject = {};
+    for (final g in allGrades) {
+      bySubject.putIfAbsent(g.subjectName.toUpperCase(), () => []).add(g);
+    }
+
+    final validGrades = <Grade>[];
+    for (final subjectGrades in bySubject.values) {
+      final single = selectSingleUniversityGrade(subjectGrades);
+      if (single != null && isValidUniversityNumericGrade(single)) {
+        validGrades.add(single);
+      }
+    }
+
+    validGrades.sort((a, b) {
+      final byDate = a.date.compareTo(b.date);
+      if (byDate != 0) return byDate;
+      return (a.id ?? 0).compareTo(b.id ?? 0);
+    });
+    return validGrades;
   }
 
   /// Calculates the grade required on the next school assessment of [nextWeight]
