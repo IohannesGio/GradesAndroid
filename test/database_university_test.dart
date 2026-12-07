@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:grades/database_helper.dart';
+import 'package:path/path.dart' as p;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -247,6 +248,134 @@ void main() {
         'scritto',
       );
       expect(added, GradeOperationResult.success);
+    });
+
+    test('legacy mixed-case/untrimmed subject names are detected, blocked from duplicate add, rejected on editGrade, and reconciled', () async {
+      await dbHelper.addSubject('ANALISI', cfu: 12);
+      final db = await dbHelper.database;
+      await db.execute('DROP INDEX IF EXISTS idx_grades_uni_subject_unique');
+
+      final id1 = await db.insert('grades', {
+        'subject_name': 'analisi',
+        'grade': 26.0,
+        'date': 20260110,
+        'weight': 1.0,
+        'type': 'scritto',
+        'note': null,
+        'is_idoneita': 0,
+      });
+      await db.insert('grades', {
+        'subject_name': ' ANALISI ',
+        'grade': 17.0,
+        'date': 20260115,
+        'weight': 1.0,
+        'type': 'scritto',
+        'note': null,
+        'is_idoneita': 0,
+      });
+
+      final multi = await dbHelper.findSubjectsWithMultipleGrades();
+      expect(multi.containsKey('ANALISI'), isTrue);
+      expect(multi['ANALISI']!.length, 2);
+
+      expect((await dbHelper.listGrades('analisi')).length, 2);
+      expect(
+        await dbHelper.addGradeWithResult('analisi', 29, 20260201, 1.0, 'scritto'),
+        GradeOperationResult.alreadyExists,
+      );
+
+      // editGrade must be rejected while legacy duplicates exist in university mode.
+      final editBlocked = await dbHelper.editGrade({
+        'grade_id': id1,
+        'subject': 'ANALISI',
+        'grade': 28.0,
+        'date': 20260110,
+        'grade_weight': 1.0,
+        'type': 'scritto',
+      });
+      expect(editBlocked, isFalse);
+
+      // Reconcile keeping valid record id1.
+      final reconciled =
+          await dbHelper.reconcileUniversityDuplicateGrades('analisi', id1);
+      expect(reconciled, isTrue);
+
+      final remaining = await dbHelper.listGrades('ANALISI');
+      expect(remaining.length, 1);
+      expect(remaining.first.subjectName, 'ANALISI');
+    });
+
+    test('migration V7 to V8 fixes false-positive is_idoneita on "non approvato" while preserving valid idoneita', () async {
+      await dbHelper.resetConnections();
+      final uniDbPath = p.join(tempDir.path, 'grades_university.sqlite3');
+      if (await File(uniDbPath).exists()) {
+        await File(uniDbPath).delete();
+      }
+
+      // Create a v7 database manually with a false-positive is_idoneita = 1 record.
+      final v7Db = await openDatabase(
+        uniDbPath,
+        version: 7,
+        onCreate: (db, version) async {
+          await db.execute('''
+            CREATE TABLE subject_list (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              subject TEXT UNIQUE,
+              objective REAL,
+              cfu INTEGER DEFAULT 6,
+              status TEXT DEFAULT 'planned',
+              exam_date INTEGER
+            )
+          ''');
+          await db.execute('''
+            CREATE TABLE grades (
+              id INTEGER PRIMARY KEY AUTOINCREMENT,
+              subject_name TEXT,
+              grade REAL,
+              date INTEGER,
+              weight REAL,
+              type TEXT,
+              note TEXT,
+              is_idoneita INTEGER NOT NULL DEFAULT 0
+            )
+          ''');
+          await db.execute('CREATE TABLE settings (id INTEGER PRIMARY KEY AUTOINCREMENT, primary_colour TEXT)');
+          await db.execute('CREATE TABLE periods (name TEXT PRIMARY KEY, start_date INTEGER, end_date INTEGER)');
+          await db.execute('CREATE TABLE timetable (id INTEGER PRIMARY KEY AUTOINCREMENT, day_of_week INTEGER, start_time TEXT, end_time TEXT, subject_name TEXT, room TEXT)');
+          await db.execute('CREATE TABLE calendar_events (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, description TEXT, date INTEGER, event_type TEXT, subject_name TEXT)');
+          await db.execute('CREATE TABLE app_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+
+          await db.insert('subject_list', {'subject': 'FISICA', 'cfu': 9});
+          await db.insert('subject_list', {'subject': 'INGLESE', 'cfu': 3});
+          await db.insert('grades', {
+            'subject_name': 'FISICA',
+            'grade': 17.0,
+            'date': 20260110,
+            'weight': 1.0,
+            'type': 'scritto',
+            'note': 'non approvato',
+            'is_idoneita': 1,
+          });
+          await db.insert('grades', {
+            'subject_name': 'INGLESE',
+            'grade': 30.0,
+            'date': 20260112,
+            'weight': 1.0,
+            'type': 'idoneita',
+            'note': 'Idoneità',
+            'is_idoneita': 1,
+          });
+        },
+      );
+      await v7Db.close();
+
+      // Reopen through DatabaseHelper -> triggers V7->V8 upgrade.
+      final fisicaGrades = await dbHelper.listGrades('FISICA');
+      final ingleseGrades = await dbHelper.listGrades('INGLESE');
+      expect(fisicaGrades.length, 1);
+      expect(fisicaGrades.first.isIdoneita, isFalse);
+      expect(ingleseGrades.length, 1);
+      expect(ingleseGrades.first.isIdoneita, isTrue);
     });
   });
 }

@@ -1147,27 +1147,7 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                           SizedBox(
                             width: double.infinity,
                             child: FilledButton.icon(
-                              onPressed: () async {
-                                final messenger = ScaffoldMessenger.of(context);
-                                final ok = await context
-                                    .read<GradesRepository>()
-                                    .clearInvalidLegacyGradesForSubject(
-                                      widget.subjectName,
-                                    );
-                                if (!mounted) return;
-                                if (ok) {
-                                  _loadSubjectData();
-                                  await WidgetService.updateNextExamWidget();
-                                } else {
-                                  messenger.showSnackBar(
-                                    const SnackBar(
-                                      content: Text(
-                                        'Impossibile archiviare i dati legacy non validi.',
-                                      ),
-                                    ),
-                                  );
-                                }
-                              },
+                              onPressed: _confirmAndClearInvalidLegacyGrades,
                               icon: const Icon(Icons.cleaning_services_outlined),
                               label: const Text('Archivia e Ripulisci Legacy'),
                             ),
@@ -1351,23 +1331,8 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
             if (!hasValidGrades)
               FilledButton(
                 onPressed: () async {
-                  final ok = await context
-                      .read<GradesRepository>()
-                      .clearInvalidLegacyGradesForSubject(widget.subjectName);
-                  if (!dialogContext.mounted) return;
                   Navigator.pop(dialogContext);
-                  if (ok) {
-                    _loadSubjectData();
-                    await WidgetService.updateNextExamWidget();
-                  } else if (mounted) {
-                    ScaffoldMessenger.of(this.context).showSnackBar(
-                      const SnackBar(
-                        content: Text(
-                          'Impossibile archiviare i record non validi.',
-                        ),
-                      ),
-                    );
-                  }
+                  await _confirmAndClearInvalidLegacyGrades();
                 },
                 child: const Text('Archivia e Ripulisci'),
               )
@@ -1514,5 +1479,45 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
         ),
       ],
     );
+  }
+
+  Future<void> _confirmAndClearInvalidLegacyGrades() async {
+    final messenger = ScaffoldMessenger.of(context);
+    final repo = context.read<GradesRepository>();
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Archivia e ripulisci dati legacy'),
+        content: Text(
+          'Verranno rimossi ${_grades.length} record legacy non validi (voti fuori dall\'intervallo universitario 18–30).\n\n'
+          'Prima di procedere verrà creato automaticamente un backup verificato del database.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Annulla'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Conferma e Archivia'),
+          ),
+        ],
+      ),
+    );
+
+    if (confirmed != true || !mounted) return;
+
+    final ok = await repo.clearInvalidLegacyGradesForSubject(widget.subjectName);
+    if (!mounted) return;
+    if (ok) {
+      _loadSubjectData();
+      await WidgetService.updateNextExamWidget();
+    } else {
+      messenger.showSnackBar(
+        const SnackBar(
+          content: Text('Impossibile archiviare i dati legacy non validi.'),
+        ),
+      );
+    }
   }
 }

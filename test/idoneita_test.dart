@@ -60,10 +60,25 @@ void main() {
       expect(g.isIdoneita, false);
     });
 
-    test('isIdoneita is false when note is "non approvato" or "non idoneo"', () {
+    test('isIdoneita is false when note is "non approvato" or "non idoneo" or "Idoneità non conseguita"', () {
       expect(makeGrade(note: 'non approvato', grade: 17.0).isIdoneita, false);
       expect(makeGrade(note: 'Non idoneo', grade: 17.0).isIdoneita, false);
+      expect(makeGrade(note: 'Idoneità non conseguita', grade: 17.0).isIdoneita, false);
       expect(makeGrade(note: 'approvato', grade: 30.0).isIdoneita, true);
+    });
+
+    test('structured is_idoneita = 0 from database map overrides any note text', () {
+      final g = Grade.fromMap({
+        'id': 1,
+        'subject_name': 'INGLESE',
+        'grade': 17.0,
+        'date': 20260101,
+        'weight': 1.0,
+        'type': 'Esame',
+        'note': 'Idoneità non conseguita',
+        'is_idoneita': 0,
+      });
+      expect(g.isIdoneita, false);
     });
 
     test('isIdoneita is true when structured flag isIdoneita is true regardless of note', () {

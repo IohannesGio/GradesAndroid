@@ -75,7 +75,7 @@ class Grade {
   final double weight;
   final String type;
   final String? note;
-  final bool _isIdoneita;
+  final bool? _isIdoneita;
 
   Grade({
     this.id,
@@ -85,7 +85,7 @@ class Grade {
     required this.weight,
     required this.type,
     this.note,
-    bool isIdoneita = false,
+    bool? isIdoneita,
   }) : _isIdoneita = isIdoneita;
 
   Map<String, dynamic> toMap() {
@@ -102,9 +102,11 @@ class Grade {
   }
 
   factory Grade.fromMap(Map<String, dynamic> map) {
+    final bool hasCol =
+        map.containsKey('is_idoneita') && map['is_idoneita'] != null;
     final rawIdoneita = map['is_idoneita'];
-    final bool isIdoneitaCol =
-        rawIdoneita == 1 || rawIdoneita == true;
+    final bool? isIdoneitaCol =
+        hasCol ? (rawIdoneita == 1 || rawIdoneita == true) : null;
     return Grade(
       id: map['id'] as int?,
       subjectName: map['subject_name'] as String,
@@ -131,12 +133,17 @@ class Grade {
   }
 
   /// Indica se il voto è una semplice Idoneità / Approvato (senza voto numerico).
-  /// Usa il flag strutturato [_isIdoneita] (colonna `is_idoneita`) con fallback legacy non ambiguo sulla nota.
+  /// Quando [_isIdoneita] è valorizzato (es. da colonna SQLite `is_idoneita`), è autorevole.
+  /// Solo per oggetti legacy in memoria privi del flag applica un fallback testuale prudente.
   bool get isIdoneita {
-    if (_isIdoneita) return true;
+    if (_isIdoneita != null) return _isIdoneita;
     final lowerNote = note?.toLowerCase().trim() ?? '';
     if (lowerNote.isEmpty) return false;
-    if (lowerNote.contains('non idone')) return false;
+    if (lowerNote.contains('non idone') ||
+        lowerNote.contains('non conseguit') ||
+        lowerNote.contains('non approvato')) {
+      return false;
+    }
     return lowerNote.contains('idoneit') ||
         lowerNote.contains('idoneita') ||
         lowerNote == 'approvato';
@@ -304,7 +311,9 @@ class DatabaseHelper {
   static const String _universityDbName = "grades_university.sqlite3";
   static const String _legacyDbName = "grades.sqlite3";
   static const String legacyMigrationPrefKey = 'legacy_db_migrated_v1';
-  static const int currentSchemaVersion = 7;
+  static const int currentSchemaVersion = 8;
+
+  static String normalizeSubjectName(String name) => name.trim().toUpperCase();
 
   @visibleForTesting
   static Future<Directory> Function()? documentsDirectoryProvider;
@@ -616,6 +625,40 @@ class DatabaseHelper {
     }
   }
 
+  Future<void> _migrateV7ToV8(DatabaseExecutor db) async {
+    final gradeCols = await db.rawQuery('PRAGMA table_info(grades)');
+    final hasIsIdoneita = gradeCols.any((col) => col['name'] == 'is_idoneita');
+    if (hasIsIdoneita) {
+      // Corregge eventuali record classificati erroneamente dalla vecchia migrazione V6->V7
+      await db.execute('''
+        UPDATE grades
+        SET is_idoneita = 0
+        WHERE is_idoneita = 1
+          AND (
+            LOWER(COALESCE(note, '')) LIKE '%non approvato%'
+            OR LOWER(COALESCE(note, '')) LIKE '%non idone%'
+            OR LOWER(COALESCE(note, '')) LIKE '%non conseguit%'
+          )
+      ''');
+    }
+
+    // Normalizza nomi insegnamento se non ci sono collisioni su UPPER(TRIM(subject_name))
+    final duplicates = await db.rawQuery('''
+      SELECT UPPER(TRIM(subject_name)) AS norm_name
+      FROM grades
+      GROUP BY UPPER(TRIM(subject_name))
+      HAVING COUNT(*) > 1
+      LIMIT 1
+    ''');
+    if (duplicates.isEmpty) {
+      await db.execute('''
+        UPDATE grades
+        SET subject_name = UPPER(TRIM(subject_name))
+        WHERE subject_name != UPPER(TRIM(subject_name))
+      ''');
+    }
+  }
+
   /// Verifica che tutte le tabelle e colonne richieste dallo schema corrente siano presenti
   /// e che l'integrità del database SQLite sia valida.
   @visibleForTesting
@@ -749,6 +792,7 @@ class DatabaseHelper {
     await _migrateV4ToV5(db);
     await _migrateV5ToV6(db);
     await _migrateV6ToV7(db);
+    await _migrateV7ToV8(db);
     await verifySchema(db);
   }
 
@@ -770,6 +814,9 @@ class DatabaseHelper {
     }
     if (oldVersion < 7) {
       await _migrateV6ToV7(db);
+    }
+    if (oldVersion < 8) {
+      await _migrateV7ToV8(db);
     }
     await verifySchema(db);
   }
@@ -1081,8 +1128,8 @@ class DatabaseHelper {
     try {
       final List<Map<String, dynamic>> maps = await db.query(
         'grades',
-        where: 'subject_name = ?',
-        whereArgs: [subject.toUpperCase()],
+        where: 'UPPER(TRIM(subject_name)) = ?',
+        whereArgs: [normalizeSubjectName(subject)],
         orderBy: 'date ASC',
       );
       return List.generate(maps.length, (i) => Grade.fromMap(maps[i]));
@@ -1909,7 +1956,9 @@ class DatabaseHelper {
               ? 1
               : 0;
       final values = {
-        'subject_name': (data['subject'] as String?)?.toUpperCase(),
+        'subject_name': data['subject'] != null
+            ? normalizeSubjectName(data['subject'] as String)
+            : null,
         'grade': data['grade'],
         'date': data['date'],
         'weight': data['grade_weight'],
@@ -1939,9 +1988,23 @@ class DatabaseHelper {
             (prefs.getString('education_mode') ?? 'school') == 'university';
 
         if (isUni) {
+          final targetSubjectNorm = normalizeSubjectName(
+            (values['subject_name'] as String?) ?? existing.subjectName,
+          );
+          final existingForSubject = await txn.query(
+            'grades',
+            columns: ['id'],
+            where: 'UPPER(TRIM(subject_name)) = ?',
+            whereArgs: [targetSubjectNorm],
+          );
+          if (existingForSubject.length > 1) {
+            print('Errore in editGrade: esistono duplicati legacy per $targetSubjectNorm.');
+            return -1;
+          }
+
           final merged = Grade(
             id: existing.id,
-            subjectName: (values['subject_name'] as String?) ?? existing.subjectName,
+            subjectName: targetSubjectNorm,
             grade: (values['grade'] as num?)?.toDouble() ?? existing.grade,
             date: (values['date'] as int?) ?? existing.date,
             weight: (values['weight'] as num?)?.toDouble() ?? existing.weight,
@@ -2474,7 +2537,7 @@ class DatabaseHelper {
       String subjectName, double grade, int date, double weight, String type,
       {String? note, bool isIdoneita = false}) async {
     final db = await database;
-    final subjectUpper = subjectName.toUpperCase();
+    final subjectUpper = normalizeSubjectName(subjectName);
     try {
       final prefs = await _getSharedPreferences();
       final isUni =
@@ -2499,7 +2562,7 @@ class DatabaseHelper {
         final existingSubject = await txn.query(
           'subject_list',
           columns: ['id'],
-          where: 'subject = ?',
+          where: 'UPPER(TRIM(subject)) = ?',
           whereArgs: [subjectUpper],
           limit: 1,
         );
@@ -2512,7 +2575,7 @@ class DatabaseHelper {
           final existingGrades = await txn.query(
             'grades',
             columns: ['id'],
-            where: 'subject_name = ?',
+            where: 'UPPER(TRIM(subject_name)) = ?',
             whereArgs: [subjectUpper],
             limit: 1,
           );
@@ -2572,7 +2635,7 @@ class DatabaseHelper {
     bool isIdoneita = false,
   }) async {
     final db = await database;
-    final subjectUpper = subjectName.toUpperCase();
+    final subjectUpper = normalizeSubjectName(subjectName);
     try {
       final gradeObj = Grade(
         subjectName: subjectUpper,
@@ -2593,7 +2656,7 @@ class DatabaseHelper {
         final existingSubject = await txn.query(
           'subject_list',
           columns: ['id'],
-          where: 'subject = ?',
+          where: 'UPPER(TRIM(subject)) = ?',
           whereArgs: [subjectUpper],
           limit: 1,
         );
@@ -2604,7 +2667,7 @@ class DatabaseHelper {
         final existingGrades = await txn.query(
           'grades',
           columns: ['id'],
-          where: 'subject_name = ?',
+          where: 'UPPER(TRIM(subject_name)) = ?',
           whereArgs: [subjectUpper],
           orderBy: 'date DESC, id DESC',
         );
@@ -2637,15 +2700,15 @@ class DatabaseHelper {
   Future<Map<String, List<Grade>>> findSubjectsWithMultipleGrades() async {
     final db = await database;
     final rows = await db.rawQuery('''
-      SELECT subject_name
+      SELECT UPPER(TRIM(subject_name)) AS norm_subject
       FROM grades
-      GROUP BY subject_name
+      GROUP BY UPPER(TRIM(subject_name))
       HAVING COUNT(*) > 1
     ''');
     final Map<String, List<Grade>> result = {};
     for (final row in rows) {
-      final subjectName = row['subject_name'] as String?;
-      if (subjectName == null) continue;
+      final subjectName = row['norm_subject'] as String?;
+      if (subjectName == null || subjectName.isEmpty) continue;
       result[subjectName] = await listGrades(subjectName);
     }
     return result;
@@ -2673,14 +2736,14 @@ class DatabaseHelper {
     int keepGradeId,
   ) async {
     final db = await database;
-    final subjectUpper = subjectName.toUpperCase();
+    final subjectUpper = normalizeSubjectName(subjectName);
     try {
       await _createMandatoryPreReconcileBackup();
 
       await db.transaction((txn) async {
         final rows = await txn.query(
           'grades',
-          where: 'subject_name = ?',
+          where: 'UPPER(TRIM(subject_name)) = ?',
           whereArgs: [subjectUpper],
         );
         if (rows.isEmpty) {
@@ -2703,8 +2766,14 @@ class DatabaseHelper {
 
         await txn.delete(
           'grades',
-          where: 'subject_name = ? AND id != ?',
+          where: 'UPPER(TRIM(subject_name)) = ? AND id != ?',
           whereArgs: [subjectUpper, keepGradeId],
+        );
+        await txn.update(
+          'grades',
+          {'subject_name': subjectUpper},
+          where: 'id = ?',
+          whereArgs: [keepGradeId],
         );
       });
 
@@ -2723,14 +2792,14 @@ class DatabaseHelper {
   /// per [subjectName], riportando l'insegnamento allo stato "senza voto".
   Future<bool> clearInvalidLegacyGradesForSubject(String subjectName) async {
     final db = await database;
-    final subjectUpper = subjectName.toUpperCase();
+    final subjectUpper = normalizeSubjectName(subjectName);
     try {
       await _createMandatoryPreReconcileBackup();
 
       await db.transaction((txn) async {
         final rows = await txn.query(
           'grades',
-          where: 'subject_name = ?',
+          where: 'UPPER(TRIM(subject_name)) = ?',
           whereArgs: [subjectUpper],
         );
         if (rows.isEmpty) return;
@@ -2744,7 +2813,7 @@ class DatabaseHelper {
 
         await txn.delete(
           'grades',
-          where: 'subject_name = ?',
+          where: 'UPPER(TRIM(subject_name)) = ?',
           whereArgs: [subjectUpper],
         );
       });
@@ -2819,8 +2888,8 @@ class DatabaseHelper {
 
       final List<Map<String, dynamic>> maps = await db.query(
         'grades',
-        where: 'subject_name = ?',
-        whereArgs: [subject.toUpperCase()],
+        where: 'UPPER(TRIM(subject_name)) = ?',
+        whereArgs: [normalizeSubjectName(subject)],
       );
       final grades = maps.map((m) => Grade.fromMap(m)).toList();
 
@@ -2910,7 +2979,11 @@ class DatabaseHelper {
       final isUni = (prefs.getString('education_mode') ?? 'school') == 'university';
 
       final List<Map<String, dynamic>> maps = subject != null
-          ? await db.query('grades', where: 'subject_name = ?', whereArgs: [subject.toUpperCase()])
+          ? await db.query(
+              'grades',
+              where: 'UPPER(TRIM(subject_name)) = ?',
+              whereArgs: [normalizeSubjectName(subject)],
+            )
           : await db.query('grades');
       final allGrades = maps.map((m) => Grade.fromMap(m)).toList();
 
@@ -2918,7 +2991,7 @@ class DatabaseHelper {
       if (isUni) {
         final Map<String, List<Grade>> bySubject = {};
         for (final g in allGrades) {
-          bySubject.putIfAbsent(g.subjectName.toUpperCase(), () => []).add(g);
+          bySubject.putIfAbsent(normalizeSubjectName(g.subjectName), () => []).add(g);
         }
         targetGrades = bySubject.values
             .map(GradeCalculator.selectSingleUniversityGrade)
