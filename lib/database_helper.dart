@@ -42,7 +42,7 @@ class Subject {
   Map<String, dynamic> toMap() {
     return {
       'id': id,
-      'subject': subjectName.toUpperCase(),
+      'subject': DatabaseHelper.normalizeSubjectName(subjectName),
       'objective': objective,
       'cfu': cfu,
       'status': status,
@@ -149,7 +149,7 @@ class Grade {
         lowerNote == 'approvato';
   }
 
-  /// Indica se il voto è "30 e Lode" — la nota è salvata come '30L' o '30L - ...' 
+  /// Indica se il voto è "30 e Lode" — la nota è salvata come '30L' o '30L - ...'
   /// oppure (legacy) contiene 'lode'
   bool get isLode {
     if (grade < 30) return false;
@@ -394,7 +394,11 @@ class DatabaseHelper {
     final legacyFile = File(legacyPath);
 
     // Ripulisci eventuali file temporanei lasciati da una migrazione interrotta.
-    for (final stalePath in [migratingPath, '$migratingPath-wal', '$migratingPath-shm']) {
+    for (final stalePath in [
+      migratingPath,
+      '$migratingPath-wal',
+      '$migratingPath-shm'
+    ]) {
       final staleFile = File(stalePath);
       if (await staleFile.exists()) {
         await staleFile.delete();
@@ -431,8 +435,10 @@ class DatabaseHelper {
 
       final migratingFile = File(migratingPath);
       final legacyLength = await legacyFile.length();
-      if (!await migratingFile.exists() || (legacyLength > 0 && await migratingFile.length() != legacyLength)) {
-        throw StateError('Verifica della copia legacy fallita per $migratingPath');
+      if (!await migratingFile.exists() ||
+          (legacyLength > 0 && await migratingFile.length() != legacyLength)) {
+        throw StateError(
+            'Verifica della copia legacy fallita per $migratingPath');
       }
 
       await migratingFile.rename(targetPath);
@@ -458,7 +464,11 @@ class DatabaseHelper {
       await prefs?.setBool(legacyMigrationPrefKey, true);
       return true;
     } catch (e) {
-      for (final tempPath in [migratingPath, '$migratingPath-wal', '$migratingPath-shm']) {
+      for (final tempPath in [
+        migratingPath,
+        '$migratingPath-wal',
+        '$migratingPath-shm'
+      ]) {
         final tempFile = File(tempPath);
         if (await tempFile.exists()) {
           try {
@@ -517,6 +527,23 @@ class DatabaseHelper {
       await db.execute(
         'CREATE UNIQUE INDEX IF NOT EXISTS idx_grades_uni_subject_unique ON grades(subject_name)',
       );
+      final subjectDupes = await db.rawQuery('''
+        SELECT UPPER(TRIM(subject)) AS norm_subj
+        FROM subject_list
+        GROUP BY UPPER(TRIM(subject))
+        HAVING COUNT(*) > 1
+        LIMIT 1
+      ''');
+      if (subjectDupes.isEmpty) {
+        await db.execute('''
+          UPDATE subject_list
+          SET subject = UPPER(TRIM(subject))
+          WHERE subject != UPPER(TRIM(subject))
+        ''');
+        await db.execute(
+          'CREATE UNIQUE INDEX IF NOT EXISTS idx_subject_list_norm_unique ON subject_list(UPPER(TRIM(subject)))',
+        );
+      }
       return true;
     } catch (e) {
       print('Avviso in ensureUniversityUniqueGradeIndex: $e');
@@ -533,7 +560,8 @@ class DatabaseHelper {
     );
   }
 
-  Future<Set<String>> _getColumnNames(DatabaseExecutor db, String tableName) async {
+  Future<Set<String>> _getColumnNames(
+      DatabaseExecutor db, String tableName) async {
     final info = await db.rawQuery('PRAGMA table_info($tableName)');
     return info
         .map((c) => c['name']?.toString().toLowerCase())
@@ -581,10 +609,12 @@ class DatabaseHelper {
   Future<void> _migrateV3ToV4(DatabaseExecutor db) async {
     final subjectColumns = await _getColumnNames(db, 'subject_list');
     if (!subjectColumns.contains('cfu')) {
-      await db.execute('ALTER TABLE subject_list ADD COLUMN cfu INTEGER DEFAULT 6');
+      await db
+          .execute('ALTER TABLE subject_list ADD COLUMN cfu INTEGER DEFAULT 6');
     }
     if (!subjectColumns.contains('status')) {
-      await db.execute("ALTER TABLE subject_list ADD COLUMN status TEXT DEFAULT 'planned'");
+      await db.execute(
+          "ALTER TABLE subject_list ADD COLUMN status TEXT DEFAULT 'planned'");
     }
     if (!subjectColumns.contains('exam_date')) {
       await db.execute('ALTER TABLE subject_list ADD COLUMN exam_date INTEGER');
@@ -688,12 +718,43 @@ class DatabaseHelper {
     }
 
     const requiredColumns = <String, List<String>>{
-      'subject_list': ['id', 'subject', 'objective', 'cfu', 'status', 'exam_date'],
-      'grades': ['id', 'subject_name', 'grade', 'date', 'weight', 'type', 'note', 'is_idoneita'],
+      'subject_list': [
+        'id',
+        'subject',
+        'objective',
+        'cfu',
+        'status',
+        'exam_date'
+      ],
+      'grades': [
+        'id',
+        'subject_name',
+        'grade',
+        'date',
+        'weight',
+        'type',
+        'note',
+        'is_idoneita'
+      ],
       'settings': ['id', 'primary_colour'],
       'periods': ['name', 'start_date', 'end_date'],
-      'timetable': ['id', 'subject_name', 'day_of_week', 'start_time', 'end_time', 'room', 'teacher'],
-      'calendar_events': ['id', 'title', 'description', 'date', 'type', 'subject'],
+      'timetable': [
+        'id',
+        'subject_name',
+        'day_of_week',
+        'start_time',
+        'end_time',
+        'room',
+        'teacher'
+      ],
+      'calendar_events': [
+        'id',
+        'title',
+        'description',
+        'date',
+        'type',
+        'subject'
+      ],
       'app_metadata': ['key', 'value'],
     };
 
@@ -705,7 +766,8 @@ class DatabaseHelper {
           .toSet();
       for (final col in entry.value) {
         if (!cols.contains(col)) {
-          throw StateError('Verifica schema fallita: colonna mancante "${entry.key}.$col".');
+          throw StateError(
+              'Verifica schema fallita: colonna mancante "${entry.key}.$col".');
         }
       }
     }
@@ -843,7 +905,8 @@ class DatabaseHelper {
     if (checkpointRows.isNotEmpty) {
       final busy = checkpointRows.first['busy'];
       if (busy is int && busy != 0) {
-        throw StateError('Impossibile completare il checkpoint WAL prima del backup.');
+        throw StateError(
+            'Impossibile completare il checkpoint WAL prima del backup.');
       }
     }
 
@@ -935,7 +998,8 @@ class DatabaseHelper {
 
     final length = await sourceFile.length();
     if (length < 100) {
-      throw const FormatException('Il file selezionato è vuoto o troppo piccolo per essere un database SQLite valido.');
+      throw const FormatException(
+          'Il file selezionato è vuoto o troppo piccolo per essere un database SQLite valido.');
     }
 
     final raf = await sourceFile.open();
@@ -943,7 +1007,8 @@ class DatabaseHelper {
       final header = await raf.read(16);
       const sqliteMagic = 'SQLite format 3\x00';
       if (header.length < 16 || String.fromCharCodes(header) != sqliteMagic) {
-        throw const FormatException('Il file selezionato non è un database SQLite valido.');
+        throw const FormatException(
+            'Il file selezionato non è un database SQLite valido.');
       }
     } finally {
       await raf.close();
@@ -951,7 +1016,8 @@ class DatabaseHelper {
 
     final validationDb = await openDatabase(sourcePath, readOnly: true);
     try {
-      final integrityRows = await validationDb.rawQuery('PRAGMA integrity_check');
+      final integrityRows =
+          await validationDb.rawQuery('PRAGMA integrity_check');
       final status = integrityRows.isNotEmpty
           ? integrityRows.first.values.first?.toString().toLowerCase()
           : null;
@@ -967,7 +1033,8 @@ class DatabaseHelper {
           .whereType<String>()
           .toSet();
       if (!tables.contains('subject_list') || !tables.contains('grades')) {
-        throw const FormatException('Il database non contiene le tabelle richieste di Grades (subject_list, grades).');
+        throw const FormatException(
+            'Il database non contiene le tabelle richieste di Grades (subject_list, grades).');
       }
 
       if (tables.contains('app_metadata')) {
@@ -983,8 +1050,10 @@ class DatabaseHelper {
           final prefs = await _getSharedPreferences();
           final currentMode = prefs.getString('education_mode') ?? 'school';
           if (backupMode != null && backupMode != currentMode) {
-            final backupLabel = backupMode == 'university' ? 'Università' : 'Scuola';
-            final currentLabel = currentMode == 'university' ? 'Università' : 'Scuola';
+            final backupLabel =
+                backupMode == 'university' ? 'Università' : 'Scuola';
+            final currentLabel =
+                currentMode == 'university' ? 'Università' : 'Scuola';
             throw FormatException(
               'Questo backup appartiene alla modalità $backupLabel e non può essere importato nella modalità $currentLabel.',
             );
@@ -1145,13 +1214,13 @@ class DatabaseHelper {
     String? whereClause;
     List<dynamic>? whereArgs;
 
-    final subjectUpper = subject.toUpperCase();
+    final subjectUpper = normalizeSubjectName(subject);
 
     if (startDate != null && endDate != null) {
-      whereClause = 'subject_name = ? AND date BETWEEN ? AND ?';
+      whereClause = 'UPPER(TRIM(subject_name)) = ? AND date BETWEEN ? AND ?';
       whereArgs = [subjectUpper, startDate, endDate];
     } else {
-      whereClause = 'subject_name = ?';
+      whereClause = 'UPPER(TRIM(subject_name)) = ?';
       whereArgs = [subjectUpper];
     }
 
@@ -1234,7 +1303,7 @@ class DatabaseHelper {
     int maxGrade = maxGradeFromPrefs ?? 10;
 
     Map<int, int> gradeProportions = {for (var i = 0; i <= maxGrade; i++) i: 0};
-    final subjectUpper = subjectName.toUpperCase();
+    final subjectUpper = normalizeSubjectName(subjectName);
 
     try {
       final periodData =
@@ -1254,7 +1323,7 @@ class DatabaseHelper {
       final List<Map<String, dynamic>> gradesMaps = await db.query(
         'grades',
         columns: ['grade'],
-        where: 'date BETWEEN ? AND ? AND subject_name = ?',
+        where: 'date BETWEEN ? AND ? AND UPPER(TRIM(subject_name)) = ?',
         whereArgs: [startDate, endDate, subjectUpper],
       );
 
@@ -1703,8 +1772,8 @@ class DatabaseHelper {
     final db = await database;
     try {
       final result = await db.rawQuery(
-        'SELECT SUM(grade*weight)/SUM(weight) AS average_grade FROM grades WHERE subject_name = ?',
-        [subject.toUpperCase()],
+        'SELECT SUM(grade*weight)/SUM(weight) AS average_grade FROM grades WHERE UPPER(TRIM(subject_name)) = ?',
+        [normalizeSubjectName(subject)],
       );
 
       if (result.isNotEmpty && result.first['average_grade'] != null) {
@@ -1724,8 +1793,8 @@ class DatabaseHelper {
     final db = await database;
     try {
       final result = await db.rawQuery(
-        'SELECT SUM(grade*weight)/SUM(weight) AS average_grade FROM grades WHERE subject_name = ? AND date BETWEEN ? AND ?',
-        [subject.toUpperCase(), startDate, endDate],
+        'SELECT SUM(grade*weight)/SUM(weight) AS average_grade FROM grades WHERE UPPER(TRIM(subject_name)) = ? AND date BETWEEN ? AND ?',
+        [normalizeSubjectName(subject), startDate, endDate],
       );
 
       if (result.isNotEmpty && result.first['average_grade'] != null) {
@@ -1998,7 +2067,8 @@ class DatabaseHelper {
             whereArgs: [targetSubjectNorm],
           );
           if (existingForSubject.length > 1) {
-            print('Errore in editGrade: esistono duplicati legacy per $targetSubjectNorm.');
+            print(
+                'Errore in editGrade: esistono duplicati legacy per $targetSubjectNorm.');
             return -1;
           }
 
@@ -2017,7 +2087,8 @@ class DatabaseHelper {
                 : existing.isIdoneita,
           );
           if (!GradeCalculator.isValidUniversityGrade(merged)) {
-            print('Errore in editGrade: voto universitario fuori intervallo (18-30 o Idoneità).');
+            print(
+                'Errore in editGrade: voto universitario fuori intervallo (18-30 o Idoneità).');
             return -1;
           }
         }
@@ -2315,7 +2386,8 @@ class DatabaseHelper {
 
   // ---------- CREATE FUNCTIONS ----------
 
-  Future<bool> addSubject(String subject, {int cfu = 6, String status = 'planned'}) async {
+  Future<bool> addSubject(String subject,
+      {int cfu = 6, String status = 'planned'}) async {
     final db = await database;
     try {
       await db.insert(
@@ -2429,12 +2501,15 @@ class DatabaseHelper {
         gradesBySubject[s.subjectName] = await listGrades(s.subjectName);
       }
 
-      final weightedAverage = GradeCalculator.calculateUniversityWeightedAverage(
+      final weightedAverage =
+          GradeCalculator.calculateUniversityWeightedAverage(
         subjects,
         gradesBySubject,
         lodeNumericValue: lodeNumericValue,
       );
-      return weightedAverage != null ? weightedAverage.toStringAsFixed(2) : 'N/A';
+      return weightedAverage != null
+          ? weightedAverage.toStringAsFixed(2)
+          : 'N/A';
     } catch (e) {
       print('Errore in returnWeightedAverage: $e');
       return 'N/A';
@@ -2442,7 +2517,8 @@ class DatabaseHelper {
   }
 
   /// Calcola la Media Aritmetica per l'Università (Somma voti / N. esami verbalizzati con voto numerico)
-  Future<String> returnArithmeticAverage({double lodeNumericValue = 30.0}) async {
+  Future<String> returnArithmeticAverage(
+      {double lodeNumericValue = 30.0}) async {
     try {
       final db = await database;
       final maps = await db.query('grades');
@@ -2554,7 +2630,8 @@ class DatabaseHelper {
       );
 
       if (isUni && !GradeCalculator.isValidUniversityGrade(gradeObj)) {
-        print('Errore in addGradeWithResult: voto universitario non valido (${gradeObj.grade}).');
+        print(
+            'Errore in addGradeWithResult: voto universitario non valido (${gradeObj.grade}).');
         return GradeOperationResult.invalidGrade;
       }
 
@@ -2567,7 +2644,8 @@ class DatabaseHelper {
           limit: 1,
         );
         if (existingSubject.isEmpty) {
-          print('Errore in addGradeWithResult: materia "$subjectUpper" non trovata in subject_list');
+          print(
+              'Errore in addGradeWithResult: materia "$subjectUpper" non trovata in subject_list');
           return GradeOperationResult.subjectNotFound;
         }
 
@@ -2648,7 +2726,8 @@ class DatabaseHelper {
       );
 
       if (!GradeCalculator.isValidUniversityGrade(gradeObj)) {
-        print('Errore in replaceUniversityGrade: voto universitario non valido (${gradeObj.grade}).');
+        print(
+            'Errore in replaceUniversityGrade: voto universitario non valido (${gradeObj.grade}).');
         return GradeOperationResult.invalidGrade;
       }
 
@@ -2717,7 +2796,8 @@ class DatabaseHelper {
   Future<void> _createMandatoryPreReconcileBackup() async {
     final dbPath = await getDatabasePath();
     if (!await File(dbPath).exists()) {
-      throw FileSystemException('File del database non trovato per il backup preventivo', dbPath);
+      throw FileSystemException(
+          'File del database non trovato per il backup preventivo', dbPath);
     }
     final docsDir = await _getDocumentsDirectory();
     final archiveDir = Directory(join(docsDir.path, 'archives'));
@@ -2757,8 +2837,10 @@ class DatabaseHelper {
         }
 
         final keepGrade = grades[keepIndex];
-        final hasValidGrades = grades.any(GradeCalculator.isValidUniversityGrade);
-        if (hasValidGrades && !GradeCalculator.isValidUniversityGrade(keepGrade)) {
+        final hasValidGrades =
+            grades.any(GradeCalculator.isValidUniversityGrade);
+        if (hasValidGrades &&
+            !GradeCalculator.isValidUniversityGrade(keepGrade)) {
           throw StateError(
             'Impossibile conservare un voto non valido quando esiste almeno un voto valido.',
           );
@@ -2880,11 +2962,13 @@ class DatabaseHelper {
   // ---------- GRADE TYPE ANALYSIS FUNCTIONS ----------
 
   /// Restituisce la media per tipologia di voto (scritto, orale, pratico, ecc.) per una materia
-  Future<Map<String, double>> getAveragesByType(String subject, {double lodeNumericValue = 30.0}) async {
+  Future<Map<String, double>> getAveragesByType(String subject,
+      {double lodeNumericValue = 30.0}) async {
     final db = await database;
     try {
       final prefs = await _getSharedPreferences();
-      final isUni = (prefs.getString('education_mode') ?? 'school') == 'university';
+      final isUni =
+          (prefs.getString('education_mode') ?? 'school') == 'university';
 
       final List<Map<String, dynamic>> maps = await db.query(
         'grades',
@@ -2908,7 +2992,8 @@ class DatabaseHelper {
           final normType = g.type.trim();
           if (normType.isEmpty) continue;
           double gradeVal = g.isLode ? lodeNumericValue : g.grade;
-          typeSum[normType] = (typeSum[normType] ?? 0.0) + (gradeVal * g.weight);
+          typeSum[normType] =
+              (typeSum[normType] ?? 0.0) + (gradeVal * g.weight);
           typeWeightSum[normType] = (typeWeightSum[normType] ?? 0.0) + g.weight;
         }
       }
@@ -2928,11 +3013,13 @@ class DatabaseHelper {
   }
 
   /// Restituisce la media per tipologia di voto per tutte le materie
-  Future<Map<String, double>> getOverallAveragesByType({double lodeNumericValue = 30.0}) async {
+  Future<Map<String, double>> getOverallAveragesByType(
+      {double lodeNumericValue = 30.0}) async {
     final db = await database;
     try {
       final prefs = await _getSharedPreferences();
-      final isUni = (prefs.getString('education_mode') ?? 'school') == 'university';
+      final isUni =
+          (prefs.getString('education_mode') ?? 'school') == 'university';
 
       final List<Map<String, dynamic>> maps = await db.query('grades');
       final grades = maps.map((m) => Grade.fromMap(m)).toList();
@@ -2952,7 +3039,8 @@ class DatabaseHelper {
           final normType = g.type.trim();
           if (normType.isEmpty) continue;
           double gradeVal = g.isLode ? lodeNumericValue : g.grade;
-          typeSum[normType] = (typeSum[normType] ?? 0.0) + (gradeVal * g.weight);
+          typeSum[normType] =
+              (typeSum[normType] ?? 0.0) + (gradeVal * g.weight);
           typeWeightSum[normType] = (typeWeightSum[normType] ?? 0.0) + g.weight;
         }
       }
@@ -2976,7 +3064,8 @@ class DatabaseHelper {
     final db = await database;
     try {
       final prefs = await _getSharedPreferences();
-      final isUni = (prefs.getString('education_mode') ?? 'school') == 'university';
+      final isUni =
+          (prefs.getString('education_mode') ?? 'school') == 'university';
 
       final List<Map<String, dynamic>> maps = subject != null
           ? await db.query(
@@ -2991,7 +3080,9 @@ class DatabaseHelper {
       if (isUni) {
         final Map<String, List<Grade>> bySubject = {};
         for (final g in allGrades) {
-          bySubject.putIfAbsent(normalizeSubjectName(g.subjectName), () => []).add(g);
+          bySubject
+              .putIfAbsent(normalizeSubjectName(g.subjectName), () => [])
+              .add(g);
         }
         targetGrades = bySubject.values
             .map(GradeCalculator.selectSingleUniversityGrade)

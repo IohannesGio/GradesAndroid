@@ -7,6 +7,7 @@ import 'package:provider/provider.dart';
 import '../database_helper.dart';
 import '../providers/education_mode_provider.dart';
 import '../repository/grades_repository.dart';
+import '../services/grade_calculator.dart';
 import '../services/widget_service.dart';
 import '../utils/grade_colors.dart';
 import '../widgets/smart_import_dialog.dart';
@@ -239,35 +240,17 @@ class _HomePageState extends State<HomePage> with AutomaticKeepAliveClientMixin 
     Map<String, String> averagesMap = {};
     for (var s in fullSubjects) {
       final grades = await repo.listGradesForSubject(s.subjectName);
-      if (grades.isNotEmpty) {
-        // Se l'esame è un'Idoneità, non mostrare un voto numerico
-        final hasIdoneita = grades.any((g) => g.isIdoneita);
-        if (hasIdoneita) {
-          averagesMap[s.subjectName] = 'Idon.';
-        } else {
-          double sum = 0;
-          double wSum = 0;
-          for (var g in grades) {
-            final gradeValue = g.isLode
-                ? modeProvider.getLodeNumericValue()
-                : g.grade;
-            sum += gradeValue * g.weight;
-            wSum += g.weight;
-          }
-          if (wSum > 0) {
-            final isLode = grades.any((g) => g.isLode) && (grades.length == 1 || (sum / wSum) >= 30.0);
-            if (isLode) {
-              averagesMap[s.subjectName] = '30L';
-            } else {
-              final avg = sum / wSum;
-              averagesMap[s.subjectName] = avg % 1 == 0 ? avg.toInt().toString() : avg.toStringAsFixed(1);
-            }
-          } else {
-            averagesMap[s.subjectName] = 'N/A';
-          }
-        }
-      } else {
+      final validGrade = GradeCalculator.selectSingleUniversityGrade(grades);
+      if (validGrade == null) {
         averagesMap[s.subjectName] = 'N/A';
+      } else if (validGrade.isIdoneita) {
+        averagesMap[s.subjectName] = 'Idon.';
+      } else if (validGrade.isLode) {
+        averagesMap[s.subjectName] = '30L';
+      } else {
+        averagesMap[s.subjectName] = validGrade.grade % 1 == 0
+            ? validGrade.grade.toInt().toString()
+            : validGrade.grade.toStringAsFixed(1);
       }
     }
 

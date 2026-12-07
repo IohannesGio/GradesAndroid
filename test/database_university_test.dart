@@ -341,8 +341,8 @@ void main() {
           ''');
           await db.execute('CREATE TABLE settings (id INTEGER PRIMARY KEY AUTOINCREMENT, primary_colour TEXT)');
           await db.execute('CREATE TABLE periods (name TEXT PRIMARY KEY, start_date INTEGER, end_date INTEGER)');
-          await db.execute('CREATE TABLE timetable (id INTEGER PRIMARY KEY AUTOINCREMENT, day_of_week INTEGER, start_time TEXT, end_time TEXT, subject_name TEXT, room TEXT)');
-          await db.execute('CREATE TABLE calendar_events (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, description TEXT, date INTEGER, event_type TEXT, subject_name TEXT)');
+          await db.execute('CREATE TABLE timetable (id INTEGER PRIMARY KEY AUTOINCREMENT, subject_name TEXT, day_of_week INTEGER, start_time TEXT, end_time TEXT, room TEXT, teacher TEXT)');
+          await db.execute('CREATE TABLE calendar_events (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT, description TEXT, date INTEGER, type TEXT, subject TEXT)');
           await db.execute('CREATE TABLE app_metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
 
           await db.insert('subject_list', {'subject': 'FISICA', 'cfu': 9});
