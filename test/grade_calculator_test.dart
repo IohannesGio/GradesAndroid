@@ -173,5 +173,51 @@ void main() {
       final avgByType = GradeCalculator.calculateUniversityAveragesByType(mixedGrades);
       expect(avgByType['scritto'], closeTo(25.0, 0.001));
     });
+
+    test('rejects NaN, infinite values, non-positive weights, and non-positive CFU', () {
+      final nanGrade = Grade(
+        subjectName: 'ANALISI',
+        grade: double.nan,
+        date: 20260110,
+        weight: 1.0,
+        type: 'Esame',
+      );
+      final infWeight = Grade(
+        subjectName: 'ANALISI',
+        grade: 28,
+        date: 20260110,
+        weight: double.infinity,
+        type: 'Esame',
+      );
+      final zeroWeight = Grade(
+        subjectName: 'ANALISI',
+        grade: 28,
+        date: 20260110,
+        weight: 0.0,
+        type: 'Esame',
+      );
+
+      expect(GradeCalculator.isValidUniversityNumericGrade(nanGrade), isFalse);
+      expect(GradeCalculator.isValidUniversityNumericGrade(infWeight), isFalse);
+      expect(GradeCalculator.isValidUniversityNumericGrade(zeroWeight), isFalse);
+
+      final zeroCfuSubjects = [Subject(subjectName: 'ANALISI', cfu: 0)];
+      final validMap = {
+        'ANALISI': [
+          Grade(
+            subjectName: 'ANALISI',
+            grade: 28,
+            date: 20260110,
+            weight: 1.0,
+            type: 'Esame',
+          ),
+        ],
+      };
+      expect(GradeCalculator.calculateAcquiredCfu(zeroCfuSubjects, validMap), 0);
+      expect(
+        GradeCalculator.calculateUniversityWeightedAverage(zeroCfuSubjects, validMap),
+        isNull,
+      );
+    });
   });
 }

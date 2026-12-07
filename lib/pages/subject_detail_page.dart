@@ -112,8 +112,8 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
     }
   }
 
-  /// Dialogo per la registrazione del Voto Esame Universitario (singolo)
-  void _showUniExamGradeDialog({Grade? existing}) {
+  /// Dialogo per la registrazione, modifica o sostituzione (esame ripetuto) del Voto Esame Universitario
+  void _showUniExamGradeDialog({Grade? existing, bool isRepeat = false}) {
     double gradeVal = existing != null ? existing.grade.clamp(18.0, 30.0) : 28.0;
     bool isLode = existing?.isLode ?? false;
     bool isIdoneita = existing?.isIdoneita ?? false;
@@ -146,7 +146,13 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                 children: [
                   Icon(Icons.workspace_premium, color: Theme.of(context).colorScheme.primary),
                   const SizedBox(width: 8),
-                  Text(existing == null ? 'Registra Voto Esame' : 'Modifica Voto Esame'),
+                  Text(
+                    existing == null
+                        ? 'Registra Voto Esame'
+                        : isRepeat
+                            ? 'Sostituisci Esito Esame'
+                            : 'Modifica Voto Esame',
+                  ),
                 ],
               ),
               content: SingleChildScrollView(
@@ -270,9 +276,10 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                     final double finalGrade = isIdoneita ? 30.0 : gradeVal;
 
                     final repo = context.read<GradesRepository>();
-                    final bool success;
+                    GradeOperationResult? opResult;
+                    bool success;
                     if (existing == null) {
-                      success = await repo.addGrade(
+                      opResult = await repo.addGradeWithResult(
                         widget.subjectName,
                         finalGrade,
                         dateForSaving,
@@ -281,6 +288,18 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                         note: noteText,
                         isIdoneita: isIdoneita,
                       );
+                      success = opResult == GradeOperationResult.success;
+                    } else if (isRepeat) {
+                      opResult = await repo.replaceUniversityGrade(
+                        widget.subjectName,
+                        finalGrade,
+                        dateForSaving,
+                        1.0,
+                        selectedUniExamType,
+                        note: noteText,
+                        isIdoneita: isIdoneita,
+                      );
+                      success = opResult == GradeOperationResult.success;
                     } else {
                       success = await repo.editGrade({
                         'grade_id': existing.id,
@@ -298,10 +317,11 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                     if (success) {
                       Navigator.pop(context, true);
                     } else {
+                      final message = opResult == GradeOperationResult.alreadyExists
+                          ? 'Esiste già un voto registrato per questo esame: usa Modifica o Sostituisci esito.'
+                          : 'Impossibile salvare il voto: verifica i dati inseriti.';
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(
-                          content: Text('Impossibile salvare il voto: verifica i dati inseriti.'),
-                        ),
+                        SnackBar(content: Text(message)),
                       );
                     }
                   },
@@ -1127,6 +1147,24 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                               ),
                             ],
                           ),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton.icon(
+                              onPressed: () => _showUniExamGradeDialog(
+                                existing: examGrade,
+                                isRepeat: true,
+                              ),
+                              icon: const Icon(Icons.sync, size: 18),
+                              label: const Text('Sostituisci Esito (Esame Ripetuto)'),
+                              style: OutlinedButton.styleFrom(
+                                padding: const EdgeInsets.symmetric(vertical: 12),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(12),
+                                ),
+                              ),
+                            ),
+                          ),
                         ] else ...[
                           SizedBox(
                             width: double.infinity,
@@ -1183,7 +1221,10 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
 
   Future<void> _showReconcileDuplicatesDialog() async {
     if (_grades.length <= 1) return;
-    int? selectedId = _grades.first.id;
+    final hasValidGrades = _grades.any(GradeCalculator.isValidUniversityGrade);
+    int? selectedId =
+        GradeCalculator.selectSingleUniversityGrade(_grades)?.id ??
+            _grades.first.id;
     await showDialog(
       context: context,
       builder: (dialogContext) => StatefulBuilder(
@@ -1196,11 +1237,13 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Seleziona l\'unico voto da conservare per questo insegnamento. Gli altri record legacy verranno rimossi:',
+                  Text(
+                    'Seleziona l\'unico voto da conservare per questo insegnamento. Verrà creato un backup automatico e gli altri ${_grades.length - 1} record duplicati verranno rimossi:',
                   ),
                   const SizedBox(height: 8),
                   ..._grades.map((g) {
+                    final isValid = GradeCalculator.isValidUniversityGrade(g);
+                    final selectable = !hasValidGrades || isValid;
                     final label = g.isIdoneita
                         ? 'Idoneità'
                         : g.isLode
@@ -1208,20 +1251,27 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                             : g.grade.toStringAsFixed(0);
                     return ListTile(
                       dense: true,
+                      enabled: selectable,
                       contentPadding: EdgeInsets.zero,
                       leading: Icon(
                         selectedId == g.id
                             ? Icons.radio_button_checked
                             : Icons.radio_button_unchecked,
-                        color: selectedId == g.id
-                            ? Theme.of(context).colorScheme.primary
-                            : null,
+                        color: !selectable
+                            ? Theme.of(context).disabledColor
+                            : selectedId == g.id
+                                ? Theme.of(context).colorScheme.primary
+                                : null,
                       ),
-                      title: Text('$label (${formatIntDateToDisplay(g.date)})'),
+                      title: Text(
+                        '$label (${formatIntDateToDisplay(g.date)})${isValid ? '' : ' — Non valido'}',
+                      ),
                       subtitle: Text(
                         '${g.type}${g.note != null && g.note!.isNotEmpty ? ' • ${g.note}' : ''}',
                       ),
-                      onTap: () => setDialogState(() => selectedId = g.id),
+                      onTap: selectable
+                          ? () => setDialogState(() => selectedId = g.id)
+                          : null,
                     );
                   }),
                 ],
@@ -1248,6 +1298,14 @@ class _SubjectDetailPageState extends State<SubjectDetailPage> {
                       if (ok) {
                         _loadSubjectData();
                         await WidgetService.updateNextExamWidget();
+                      } else if (mounted) {
+                        ScaffoldMessenger.of(this.context).showSnackBar(
+                          const SnackBar(
+                            content: Text(
+                              'Impossibile completare la riconciliazione: verifica il voto selezionato.',
+                            ),
+                          ),
+                        );
                       }
                     },
               child: const Text('Conserva selezionato'),

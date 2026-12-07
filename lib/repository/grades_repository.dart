@@ -174,6 +174,32 @@ class GradesRepository extends ChangeNotifier {
     }, fallback: null);
   }
 
+  Future<GradeOperationResult> addGradeWithResult(
+    String subject,
+    double grade,
+    int date,
+    double weight,
+    String type, {
+    String? note,
+    bool isIdoneita = false,
+  }) async {
+    return _runGuarded<GradeOperationResult>(() async {
+      final result = await _dbHelper.addGradeWithResult(
+        subject,
+        grade,
+        date,
+        weight,
+        type,
+        note: note,
+        isIdoneita: isIdoneita,
+      );
+      if (result == GradeOperationResult.success) {
+        _grades = await _dbHelper.listGrades(subject);
+      }
+      return result;
+    }, fallback: GradeOperationResult.error);
+  }
+
   Future<bool> addGrade(
     String subject,
     double grade,
@@ -183,8 +209,29 @@ class GradesRepository extends ChangeNotifier {
     String? note,
     bool isIdoneita = false,
   }) async {
-    return _runGuarded<bool>(() async {
-      final ok = await _dbHelper.addGrade(
+    final result = await addGradeWithResult(
+      subject,
+      grade,
+      date,
+      weight,
+      type,
+      note: note,
+      isIdoneita: isIdoneita,
+    );
+    return result == GradeOperationResult.success;
+  }
+
+  Future<GradeOperationResult> replaceUniversityGrade(
+    String subject,
+    double grade,
+    int date,
+    double weight,
+    String type, {
+    String? note,
+    bool isIdoneita = false,
+  }) async {
+    return _runGuarded<GradeOperationResult>(() async {
+      final result = await _dbHelper.replaceUniversityGrade(
         subject,
         grade,
         date,
@@ -193,11 +240,11 @@ class GradesRepository extends ChangeNotifier {
         note: note,
         isIdoneita: isIdoneita,
       );
-      if (ok) {
+      if (result == GradeOperationResult.success) {
         _grades = await _dbHelper.listGrades(subject);
       }
-      return ok;
-    }, fallback: false);
+      return result;
+    }, fallback: GradeOperationResult.error);
   }
 
   Future<bool> reconcileUniversityDuplicateGrades(

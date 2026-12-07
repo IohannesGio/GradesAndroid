@@ -7,9 +7,11 @@ class GradeCalculator {
   static const double minUniversityGrade = 18.0;
   static const double maxUniversityGrade = 30.0;
 
-  /// Returns `true` when [g] is a valid numeric university grade (`18 <= grade <= 30`, `weight > 0`, not `Idoneità`).
+  /// Returns `true` when [g] is a valid finite numeric university grade (`18 <= grade <= 30`, `weight > 0`, not `Idoneità`).
   static bool isValidUniversityNumericGrade(Grade g) {
     return !g.isIdoneita &&
+        g.grade.isFinite &&
+        g.weight.isFinite &&
         g.weight > 0 &&
         g.grade >= minUniversityGrade &&
         g.grade <= maxUniversityGrade;
@@ -32,7 +34,10 @@ class GradeCalculator {
     double weightSum = 0.0;
 
     for (final g in grades) {
-      if (g.weight > 0 && !g.isIdoneita) {
+      if (g.weight.isFinite &&
+          g.weight > 0 &&
+          g.grade.isFinite &&
+          !g.isIdoneita) {
         final gradeValue =
             (lodeNumericValue != null && g.isLode) ? lodeNumericValue : g.grade;
         sum += gradeValue * g.weight;
@@ -120,13 +125,14 @@ class GradeCalculator {
     return totalSum / count;
   }
 
-  /// Computes total acquired CFU from subjects whose valid grade is passing (`>= 18` or `Idoneità`).
+  /// Computes total acquired CFU from subjects with `cfu > 0` whose valid grade is passing (`18..30` or `Idoneità`).
   static int calculateAcquiredCfu(
     List<Subject> subjects,
     Map<String, List<Grade>> gradesBySubject,
   ) {
     int acquiredCfu = 0;
     for (final s in subjects) {
+      if (s.cfu <= 0) continue;
       final grades = gradesBySubject[s.subjectName] ??
           gradesBySubject[s.subjectName.toUpperCase()] ??
           const <Grade>[];

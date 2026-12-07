@@ -10,6 +10,15 @@ import 'package:share_plus/share_plus.dart';
 import 'package:file_selector/file_selector.dart';
 import 'services/grade_calculator.dart';
 
+enum GradeOperationResult {
+  success,
+  alreadyExists,
+  invalidGrade,
+  subjectNotFound,
+  notFound,
+  error,
+}
+
 // ---------- CLASSI ----------
 
 class Subject {
@@ -468,7 +477,34 @@ class DatabaseHelper {
     );
     await verifySchema(db);
     await _ensureModeMetadata(db, dbName);
+    if (dbName == _universityDbName) {
+      await ensureUniversityUniqueGradeIndex(db);
+    }
     return db;
+  }
+
+  /// Crea il vincolo di unicità su `grades(subject_name)` nel database universitario
+  /// solo quando non esistono già duplicati legacy.
+  Future<bool> ensureUniversityUniqueGradeIndex(DatabaseExecutor db) async {
+    try {
+      final duplicates = await db.rawQuery('''
+        SELECT subject_name
+        FROM grades
+        GROUP BY subject_name
+        HAVING COUNT(*) > 1
+        LIMIT 1
+      ''');
+      if (duplicates.isNotEmpty) {
+        return false;
+      }
+      await db.execute(
+        'CREATE UNIQUE INDEX IF NOT EXISTS idx_grades_uni_subject_unique ON grades(subject_name)',
+      );
+      return true;
+    } catch (e) {
+      print('Avviso in ensureUniversityUniqueGradeIndex: $e');
+      return false;
+    }
   }
 
   Future<void> _ensureModeMetadata(DatabaseExecutor db, String dbName) async {
@@ -2405,78 +2441,165 @@ class DatabaseHelper {
     }
   }
 
-  Future<bool> addGrade(
+  /// Aggiunge un nuovo voto restituendo un [GradeOperationResult] esplicito.
+  /// In modalità università inserisce il voto solo se per l'insegnamento non esiste già una registrazione.
+  Future<GradeOperationResult> addGradeWithResult(
       String subjectName, double grade, int date, double weight, String type,
       {String? note, bool isIdoneita = false}) async {
     final db = await database;
     final subjectUpper = subjectName.toUpperCase();
     try {
-      final existingSubject = await db.query(
-        'subject_list',
-        columns: ['id'],
-        where: 'subject = ?',
-        whereArgs: [subjectUpper],
-        limit: 1,
-      );
-      if (existingSubject.isEmpty) {
-        print('Errore in addGrade: materia "$subjectUpper" non trovata in subject_list');
-        return false;
-      }
-
       final prefs = await _getSharedPreferences();
-      final isUni = (prefs.getString('education_mode') ?? 'school') == 'university';
+      final isUni =
+          (prefs.getString('education_mode') ?? 'school') == 'university';
 
       final gradeObj = Grade(
-          subjectName: subjectUpper,
-          grade: grade,
-          date: date,
-          weight: weight,
-          type: type,
-          note: note,
-          isIdoneita: isIdoneita);
+        subjectName: subjectUpper,
+        grade: grade,
+        date: date,
+        weight: weight,
+        type: type,
+        note: note,
+        isIdoneita: isIdoneita,
+      );
 
-      if (isUni) {
-        if (!GradeCalculator.isValidUniversityGrade(gradeObj)) {
-          print('Errore in addGrade: voto universitario non valido (${gradeObj.grade}).');
-          return false;
+      if (isUni && !GradeCalculator.isValidUniversityGrade(gradeObj)) {
+        print('Errore in addGradeWithResult: voto universitario non valido (${gradeObj.grade}).');
+        return GradeOperationResult.invalidGrade;
+      }
+
+      return await db.transaction((txn) async {
+        final existingSubject = await txn.query(
+          'subject_list',
+          columns: ['id'],
+          where: 'subject = ?',
+          whereArgs: [subjectUpper],
+          limit: 1,
+        );
+        if (existingSubject.isEmpty) {
+          print('Errore in addGradeWithResult: materia "$subjectUpper" non trovata in subject_list');
+          return GradeOperationResult.subjectNotFound;
         }
-        // Modalità università: un solo voto valido per insegnamento (il nuovo sostituisce il precedente).
-        await db.transaction((txn) async {
+
+        if (isUni) {
           final existingGrades = await txn.query(
             'grades',
             columns: ['id'],
             where: 'subject_name = ?',
             whereArgs: [subjectUpper],
-            orderBy: 'date DESC, id DESC',
+            limit: 1,
           );
-          if (existingGrades.isEmpty) {
-            await txn.insert(
-              'grades',
-              gradeObj.toMap()..remove('id'),
-              conflictAlgorithm: ConflictAlgorithm.ignore,
-            );
-          } else {
-            final keepId = existingGrades.first['id'] as int;
-            final updateMap = gradeObj.toMap()..remove('id');
-            await txn.update(
-              'grades',
-              updateMap,
-              where: 'id = ?',
-              whereArgs: [keepId],
-            );
+          if (existingGrades.isNotEmpty) {
+            return GradeOperationResult.alreadyExists;
           }
-        });
-      } else {
-        await db.insert(
-          'grades',
-          gradeObj.toMap()..remove('id'),
-          conflictAlgorithm: ConflictAlgorithm.ignore,
-        );
+          await txn.insert(
+            'grades',
+            gradeObj.toMap()..remove('id'),
+            conflictAlgorithm: ConflictAlgorithm.abort,
+          );
+          return GradeOperationResult.success;
+        } else {
+          await txn.insert(
+            'grades',
+            gradeObj.toMap()..remove('id'),
+            conflictAlgorithm: ConflictAlgorithm.ignore,
+          );
+          return GradeOperationResult.success;
+        }
+      });
+    } on DatabaseException catch (e) {
+      if (e.isUniqueConstraintError()) {
+        return GradeOperationResult.alreadyExists;
       }
-      return true;
+      print('Errore Database in addGradeWithResult: $e');
+      return GradeOperationResult.error;
     } catch (e) {
-      print('Errore in addGrade: $e');
-      return false;
+      print('Errore in addGradeWithResult: $e');
+      return GradeOperationResult.error;
+    }
+  }
+
+  Future<bool> addGrade(
+      String subjectName, double grade, int date, double weight, String type,
+      {String? note, bool isIdoneita = false}) async {
+    final result = await addGradeWithResult(
+      subjectName,
+      grade,
+      date,
+      weight,
+      type,
+      note: note,
+      isIdoneita: isIdoneita,
+    );
+    return result == GradeOperationResult.success;
+  }
+
+  /// Sostituisce l'esito di un esame universitario ripetuto aggiornando il record esistente.
+  Future<GradeOperationResult> replaceUniversityGrade(
+    String subjectName,
+    double grade,
+    int date,
+    double weight,
+    String type, {
+    String? note,
+    bool isIdoneita = false,
+  }) async {
+    final db = await database;
+    final subjectUpper = subjectName.toUpperCase();
+    try {
+      final gradeObj = Grade(
+        subjectName: subjectUpper,
+        grade: grade,
+        date: date,
+        weight: weight,
+        type: type,
+        note: note,
+        isIdoneita: isIdoneita,
+      );
+
+      if (!GradeCalculator.isValidUniversityGrade(gradeObj)) {
+        print('Errore in replaceUniversityGrade: voto universitario non valido (${gradeObj.grade}).');
+        return GradeOperationResult.invalidGrade;
+      }
+
+      return await db.transaction((txn) async {
+        final existingSubject = await txn.query(
+          'subject_list',
+          columns: ['id'],
+          where: 'subject = ?',
+          whereArgs: [subjectUpper],
+          limit: 1,
+        );
+        if (existingSubject.isEmpty) {
+          return GradeOperationResult.subjectNotFound;
+        }
+
+        final existingGrades = await txn.query(
+          'grades',
+          columns: ['id'],
+          where: 'subject_name = ?',
+          whereArgs: [subjectUpper],
+          orderBy: 'date DESC, id DESC',
+        );
+        if (existingGrades.isEmpty) {
+          return GradeOperationResult.notFound;
+        }
+
+        final targetId = existingGrades.first['id'] as int;
+        final updateMap = gradeObj.toMap()..remove('id');
+        final updated = await txn.update(
+          'grades',
+          updateMap,
+          where: 'id = ?',
+          whereArgs: [targetId],
+        );
+        return updated > 0
+            ? GradeOperationResult.success
+            : GradeOperationResult.notFound;
+      });
+    } catch (e) {
+      print('Errore in replaceUniversityGrade: $e');
+      return GradeOperationResult.error;
     }
   }
 
@@ -2499,6 +2622,7 @@ class DatabaseHelper {
   }
 
   /// Mantiene solo il voto [keepGradeId] per un insegnamento universitario, rimuovendo eventuali duplicati legacy.
+  /// Crea prima un backup preventivo e impedisce di conservare un record invalido quando esistono voti validi.
   Future<bool> reconcileUniversityDuplicateGrades(
     String subjectName,
     int keepGradeId,
@@ -2506,23 +2630,58 @@ class DatabaseHelper {
     final db = await database;
     final subjectUpper = subjectName.toUpperCase();
     try {
+      // Backup preventivo su disco se disponibile
+      try {
+        final dbPath = await getDatabasePath();
+        if (await File(dbPath).exists()) {
+          final docsDir = await _getDocumentsDirectory();
+          final archiveDir = Directory(join(docsDir.path, 'archives'));
+          if (!await archiveDir.exists()) {
+            await archiveDir.create(recursive: true);
+          }
+          final ts = DateFormat('yyyyMMdd_HHmmss').format(DateTime.now());
+          final backupPath = join(archiveDir.path, 'pre_reconcile_$ts.sqlite3');
+          await exportDatabaseToFile(backupPath);
+        }
+      } catch (backupErr) {
+        print('Avviso backup pre-riconciliazione: $backupErr');
+      }
+
       await db.transaction((txn) async {
-        final target = await txn.query(
+        final rows = await txn.query(
           'grades',
-          columns: ['id'],
-          where: 'id = ? AND subject_name = ?',
-          whereArgs: [keepGradeId, subjectUpper],
-          limit: 1,
+          where: 'subject_name = ?',
+          whereArgs: [subjectUpper],
         );
-        if (target.isEmpty) {
+        if (rows.isEmpty) {
+          throw StateError('Nessun voto trovato per $subjectUpper');
+        }
+
+        final grades = rows.map((r) => Grade.fromMap(r)).toList();
+        final keepIndex = grades.indexWhere((g) => g.id == keepGradeId);
+        if (keepIndex == -1) {
           throw StateError('Voto selezionato non trovato per $subjectUpper');
         }
+
+        final keepGrade = grades[keepIndex];
+        final hasValidGrades = grades.any(GradeCalculator.isValidUniversityGrade);
+        if (hasValidGrades && !GradeCalculator.isValidUniversityGrade(keepGrade)) {
+          throw StateError(
+            'Impossibile conservare un voto non valido quando esiste almeno un voto valido.',
+          );
+        }
+
         await txn.delete(
           'grades',
           where: 'subject_name = ? AND id != ?',
           whereArgs: [subjectUpper, keepGradeId],
         );
       });
+
+      final prefs = await _getSharedPreferences();
+      if ((prefs.getString('education_mode') ?? 'school') == 'university') {
+        await ensureUniversityUniqueGradeIndex(db);
+      }
       return true;
     } catch (e) {
       print('Errore in reconcileUniversityDuplicateGrades: $e');
